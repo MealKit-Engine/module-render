@@ -1,4 +1,4 @@
-#include "mealkit/editor/LookdevPanel.h"
+#include "mealkit/render/editor/LookdevPanel.h"
 #include "mealkit/editor/FieldEditor.h"
 #include "mealkit/editor/ImGuiLayer.h"
 

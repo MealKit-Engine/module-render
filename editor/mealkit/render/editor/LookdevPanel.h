@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mealkit/editor/Panel.h"
 #include "mealkit/asset/ModelCache.h"
 #include "mealkit/render/DrawList.h"
 #include "mealkit/render/Renderer.h"
@@ -12,15 +13,19 @@
 // and preview material features (flash/dissolve progress). Not included in the game (editor builds only).
 namespace mealkit::editor {
 
-class LookdevPanel {
+// What Renderer::pixelInspect() holds, as text rows: the HDR color before post, after exposure, its luminance and the color on screen,
+// or a hint while nothing has been read. The editor's scene view draws the same rows in a small window
+void drawPixelReadout(const render::PixelInspect& px);
+
+class LookdevPanel : public LookdevApi {
 public:
     // Model to show (model of the object selected in the scene; only a hint if empty)
-    void setModel(const std::string& path) { m_model = path; }
+    void setModel(const std::string& path) override { m_model = path; }
     const std::string& model() const { return m_model; }
     // After drawing 3D, before UI (only when the window is open). The target is created on the first call
-    void render(render::Renderer& renderer, asset::ModelCache& models, render::LightingModel projectLighting, f64 dt);
+    void render(render::Renderer& renderer, asset::ModelCache& models, render::LightingModel projectLighting, f64 dt) override;
     // ImGui window (inside Editor::renderUi)
-    void drawContent(render::Renderer& renderer);
+    void drawContent(render::Renderer& renderer) override;
     // [Materials] page (T4): read-only list of the shown model's materials; the selected row's triangles are tinted in the image
     void drawMaterials();
     void drawView();
@@ -29,16 +34,17 @@ public:
     void setPreset(u32 preset) { m_preset = preset; }
     void setLighting(i32 lighting) { m_lighting = lighting; }
     // --lookdev-material <n>: open the [Materials] page with the n-th material of the model selected (its triangles tinted)
-    void selectMaterial(i32 index) { m_material = index; m_openMaterials = true; }
+    void selectMaterial(i32 index) override { m_material = index; m_openMaterials = true; }
     // Pixel inspector (docs/ROADMAP.md technical artist T2): while on, the left button over the image reads the pixel under it (dragging keeps reading)
     // instead of turning the stand. The editor's scene view shares this switch (View Mode list), so one switch covers both views.
     // pixelAsked() is true when the last read came from this image (so its result is not shown in the scene view); forgetPixel() is called when the scene view reads
-    bool pixelInspect() const { return m_pixelInspect; }
-    void setPixelInspect(bool on) { m_pixelInspect = on; }
-    bool pixelAsked() const { return m_pixelAsked; }
-    void forgetPixel() { m_pixelAsked = false; }
-    void setPixelAuto(i32 x, i32 y) { m_pixelInspect = true, m_pixelAutoX = x, m_pixelAutoY = y; } // --lookdev-pixel x,y: reads that image pixel every frame
+    bool pixelInspect() const override { return m_pixelInspect; }
+    void setPixelInspect(bool on) override { m_pixelInspect = on; }
+    bool pixelAsked() const override { return m_pixelAsked; }
+    void forgetPixel() override { m_pixelAsked = false; }
+    void setPixelAuto(i32 x, i32 y) override { m_pixelInspect = true, m_pixelAutoX = x, m_pixelAutoY = y; } // --lookdev-pixel x,y: reads that image pixel every frame
 
+    void drawReadout(const render::PixelInspect& px) override { drawPixelReadout(px); }
 private:
     rhi::RenderTarget m_target;
     render::DrawList m_drawList;
@@ -62,9 +68,5 @@ private:
     bool m_pixelAsked = false;
     i32 m_pixelAutoX = -1, m_pixelAutoY = -1;
 };
-
-// What Renderer::pixelInspect() holds, as text rows: the HDR color before post, after exposure, its luminance and the color on screen,
-// or a hint while nothing has been read. The editor's scene view draws the same rows in a small window
-void drawPixelReadout(const render::PixelInspect& px);
 
 } // namespace mealkit::editor
