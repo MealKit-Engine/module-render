@@ -79,6 +79,9 @@ struct SpriteAnim {
     f64 time = 0.0;
     std::string_view clip;
     f64 start = 0.0;
+    // Camera center (world x/y) for the `parallax` field: a sprite with parallax p is drawn at center + (position - center) * p (x/y only), so 1 is
+    // where it stands, 0 stays fixed on screen and 0.5 drifts at half speed. Unset (nullptr): every parallax is ignored, as in the editor's scene view
+    const Vec2* camera = nullptr;
 };
 
 // Pixel snapping for an orthographic 2D camera (docs/DECISIONS.md 2026-11-23 "Pixel snapping"). Makes every art pixel cover a
@@ -96,7 +99,7 @@ PixelView snapPixelView(Vec2 center, f32 halfHeight, f32 viewportHeightPixels, f
 void spriteCell(Sprite& out, u32 columns, u32 rows, u32 cell);
 
 // One scene sprite object (fields SpriteFields): world transform from the caller (flattened scene or worldTransform), the
-// object's color as tint. flags is added to the sprite's (none defined for highlight yet)
+// object's color as tint. The object's `lit` field sets kSpriteLit (point lights from the frame: render::addSceneLights). flags is added to the sprite's (none defined for highlight yet)
 void addSprite(DrawList& out, SpriteTextures& textures, const scene::Entity& e, const scene::Transform& world, const SpriteAnim* anim = nullptr);
 
 // World rectangle the camera sees (x/y, meters); tilemaps skip cells outside it. View only

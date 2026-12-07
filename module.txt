@@ -3,7 +3,7 @@
 @format module 1
 type engine
 name render
-version 0.7.3
+version 0.7.4
 engine 0.9
 kind view
 layer framework

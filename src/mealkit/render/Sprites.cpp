@@ -199,6 +199,10 @@ void addSprite(DrawList& out, SpriteTextures& textures, const scene::Entity& e, 
     const SpriteTextures::Texture& tex = textures.get(f.image);
     Sprite s;
     s.position = world.position;
+    if (anim && anim->camera && f.parallax != 1.0f) { // view only: moves the drawn quad toward or away from the camera center
+        s.position.x = anim->camera->x + (s.position.x - anim->camera->x) * f.parallax;
+        s.position.y = anim->camera->y + (s.position.y - anim->camera->y) * f.parallax;
+    }
     s.rotation = world.rotation;
     s.texture = tex.index;
     const u32 columns = static_cast<u32>(std::max(f.columns, 1)), rows = static_cast<u32>(std::max(f.rows, 1));
@@ -214,7 +218,7 @@ void addSprite(DrawList& out, SpriteTextures& textures, const scene::Entity& e, 
     s.pivotY = f.pivotY;
     s.color = e.color;
     s.layer = f.layer;
-    s.flags = (f.flipX ? kSpriteFlipX : 0u) | (f.flipY ? kSpriteFlipY : 0u) | (f.pixelArt ? kSpritePoint : 0u);
+    s.flags = (f.flipX ? kSpriteFlipX : 0u) | (f.flipY ? kSpriteFlipY : 0u) | (f.pixelArt ? kSpritePoint : 0u) | (f.lit ? kSpriteLit : 0u);
     out.addSprite(s);
 }
 
