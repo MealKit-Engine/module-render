@@ -1,0 +1,193 @@
+// Unit tests of the render module, built into the engine's mealkit_tests (engine repo builds only; docs/ENGINE_MODULES.md "Tests").
+//   mealkit_tests --only render
+#include <limits>
+#include <atomic>
+
+#include "mealkit/core/SystemRegistry.h"
+#include "mealkit/core/Composition.h"
+#include "mealkit/core/DetMath.h"
+#include "mealkit/core/Hash.h"
+#include "mealkit/core/Log.h"
+#include "mealkit/core/Memory.h"
+#include "mealkit/core/Random.h"
+#if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
+#include "mealkit/platform/ProcessPool.h"
+#include <chrono>
+#include <thread>
+#endif
+#include "mealkit/core/Zip.h"
+#include "mealkit/jobs/Jobs.h"
+#include "mealkit/core/Clock.h"
+#include "mealkit/platform/Socket.h"
+#include "mealkit/core/Reflect.h"
+#include "mealkit/core/TextFormat.h"
+#include "mealkit/platform/Input.h"
+#include "mealkit/platform/Pack.h"
+#include "mealkit/platform/Paths.h"
+#include "mealkit/scene/Scene.h"
+#include "mealkit/scene/SceneParts.h"
+#include "mealkit/render/Environment.h"
+#include "mealkit/render/TextureCache.h"
+#include "mealkit/render/SceneLights.h"
+#include "mealkit/render/Sprites.h"
+#include "mealkit/render/ModelDraw.h" // asset::ModelCache + its drawing
+#include "mealkit/render/Culling.h"
+
+#include "TestRegistry.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+using namespace mealkit;
+
+namespace {
+
+#if MEALKIT_TEST_UI
+
+// Sprites: a built-in view-only kind with fields, drawn in the game; sheet cells map to image rects counted from the top left
+TEST_CASE(render, scene_sprites) {
+    const reflect::TypeInfo* type = scene::findType(scene::kTypeSprite, nullptr);
+    TEST_CHECK(type && type->field("image") && type->field("pixelsPerUnit") && (type->flags & reflect::kObjectCosmetic));
+    scene::Scene s;
+    scene::Entity& e = s.add(scene::kTypeSprite, "Hero");
+    TEST_CHECK(scene::visibleInGame(e, nullptr));
+    e.fields = {{"image", "sprites/hero.png"}, {"columns", "4"}, {"rows", "2"}, {"cell", "5"}, {"flipX", "true"}};
+    const scene::SpriteFields f = scene::readObject<scene::SpriteFields>(e);
+    TEST_CHECK(f.image == "sprites/hero.png" && f.columns == 4 && f.cell == 5 && f.flipX && !f.pixelArt && f.pivotX == 0.5f);
+    render::Sprite cell;
+    render::spriteCell(cell, 4, 2, 5); // second row, second column
+    TEST_CHECK(cell.u0 == 0.25f && cell.u1 == 0.5f && cell.v0 == 0.5f && cell.v1 == 1.0f);
+    render::spriteCell(cell, 4, 2, 99); // past the end: the last cell
+    TEST_CHECK(cell.u0 == 0.75f && cell.v0 == 0.5f);
+    scene::Scene empty; // cosmetic kinds stay out of the content hash
+    TEST_CHECK(s.contentHash() == empty.contentHash());
+}
+#endif
+
+#if MEALKIT_TEST_UI
+
+TEST_CASE(render, sprite_clips) {
+    const reflect::TypeInfo* type = scene::findType(scene::kTypeSprite, nullptr);
+    TEST_CHECK(type && type->field("clip"));
+    TEST_CHECK(type->field("parallax") && type->field("lit")); // 2D lights and parallax (view fields, defaults 1 and false)
+    { // pixel snapping (render::snapPixelView): whole-number zoom, center on the screen-pixel grid, off with pixelsPerUnit 0
+        const render::PixelView off = render::snapPixelView({1.3f, 2.7f}, 7.0f, 720.0f, 0.0f);
+        TEST_CHECK(off.zoom == 0 && off.halfHeight == 7.0f && off.center.x == 1.3f && off.center.y == 2.7f);
+        // 720 px high, 16 px per meter, 7 m half height asks 3.2 screen pixels per art pixel: zoom 3, half height 720 / (2 * 16 * 3) = 7.5
+        const render::PixelView v = render::snapPixelView({1.3f, 2.7f}, 7.0f, 720.0f, 16.0f);
+        TEST_CHECK(v.zoom == 3 && std::fabs(v.halfHeight - 7.5f) < 1e-5f);
+        const f32 step = 1.0f / 48.0f; // one screen pixel in meters
+        TEST_CHECK(std::fabs(v.center.x / step - std::round(v.center.x / step)) < 1e-3f && std::fabs(v.center.x - 1.3f) <= step * 0.5f + 1e-5f);
+        TEST_CHECK(std::fabs(v.center.y / step - std::round(v.center.y / step)) < 1e-3f && std::fabs(v.center.y - 2.7f) <= step * 0.5f + 1e-5f);
+        TEST_CHECK(render::snapPixelView({0, 0}, 100.0f, 720.0f, 16.0f).zoom == 1); // never below 1 (a tall view keeps whole pixels)
+    }
+    render::SpriteClip c;
+    c.firstCell = 4;
+    c.frames = 3;
+    c.fps = 10.0f;
+    TEST_CHECK(render::SpriteClips::frameAt(c, 0.0) == 0 && render::SpriteClips::frameAt(c, 0.05) == 0);
+    TEST_CHECK(render::SpriteClips::frameAt(c, 0.1) == 1 && render::SpriteClips::frameAt(c, 0.25) == 2);
+    TEST_CHECK(render::SpriteClips::frameAt(c, 0.3) == 0 && render::SpriteClips::frameAt(c, 1.15) == 2); // looped
+    TEST_CHECK(render::SpriteClips::frameAt(c, -1.0) == 0);
+    TEST_CHECK(render::SpriteClips::cellAt(c, 0.15) == 5);
+    c.loop = false;
+    TEST_CHECK(render::SpriteClips::frameAt(c, 0.3) == 2 && render::SpriteClips::frameAt(c, 100.0) == 2);
+    c.fps = 0.0f; // no rate: the first frame
+    TEST_CHECK(render::SpriteClips::frameAt(c, 5.0) == 0);
+    scene::Scene s;
+    scene::Entity& e = s.add(scene::kTypeSprite, "Coin");
+    e.fields = {{"clip", "coin.spin"}};
+    TEST_CHECK(scene::readObject<scene::SpriteFields>(e).clip == "coin.spin");
+    render::SpriteClips none; // no table: nothing found
+    TEST_CHECK(none.count() == 0 && !none.find("coin.spin"));
+}
+#endif
+
+#if MEALKIT_TEST_UI
+
+// Tilemaps: cells text round trip, solid tile lists, merged collision boxes (runs, then equal rows), content hash covers the grid
+// and `solid` but not the look fields, and the draw skips empty cells and cells outside the view
+TEST_CASE(render, scene_tilemaps) {
+    const reflect::TypeInfo* type = scene::findType(scene::kTypeTilemap, nullptr);
+    TEST_CHECK(type && type->field("cells") && type->field("solid") && !(type->flags & reflect::kObjectCosmetic));
+    const std::vector<i32> tiles = scene::parseTileCells("1 . 2 x 3 4", 3, 2);
+    TEST_CHECK(tiles.size() == 6 && tiles[0] == 1 && tiles[1] == scene::kNoTile && tiles[2] == 2 && tiles[3] == scene::kNoTile && tiles[5] == 4);
+    TEST_CHECK(scene::formatTileCells(tiles, 3, 2) == "1 . 2 . 3 4");
+    TEST_CHECK(scene::parseTileCells("1", 2, 2).size() == 4 && scene::parseTileCells("", 0, 5).empty());
+    TEST_CHECK(scene::tileIsSolid("3 5 8-11", 3) && scene::tileIsSolid("3 5 8-11", 10) && !scene::tileIsSolid("3 5 8-11", 7) && !scene::tileIsSolid("3", -1));
+    scene::Scene s;
+    scene::Entity& e = s.add(scene::kTypeTilemap, "Ground");
+    e.position = {10.0f, 20.0f, 0.5f};
+    e.scale = {1.0f, 1.0f, 2.0f};
+    // 4 x 3 grid, solid tile 1:   1 1 . .     row 0 (top)
+    //                             1 1 . 1     row 1
+    //                             1 1 1 1     row 2 (bottom)
+    e.fields = {{"width", "4"}, {"height", "3"}, {"cellSize", "2"}, {"solid", "1"}, {"cells", "1 1 . . 1 1 . 1 1 1 1 1"}, {"columns", "2"}, {"rows", "1"}};
+    const std::vector<scene::TileBox> boxes = scene::tilemapBoxes(e);
+    TEST_CHECK(boxes.size() == 3);
+    if (boxes.size() == 3) { // the left two columns merge over rows 0 and 1; the single cell and the bottom row stay apart
+        TEST_CHECK(boxes[0].size.x == 4.0f && boxes[0].size.y == 4.0f && boxes[0].size.z == 2.0f);
+        TEST_CHECK(boxes[0].center.x == 12.0f && boxes[0].center.y == 24.0f && boxes[0].center.z == 0.5f);
+        TEST_CHECK(boxes[1].size.x == 2.0f && boxes[1].size.y == 2.0f && boxes[1].center.x == 17.0f && boxes[1].center.y == 23.0f);
+        TEST_CHECK(boxes[2].size.x == 8.0f && boxes[2].size.y == 2.0f && boxes[2].center.x == 14.0f && boxes[2].center.y == 21.0f);
+    }
+    const u64 base = s.contentHash();
+    e.fields.emplace_back("layer", "3");
+    e.fields.emplace_back("pixelArt", "false");
+    e.fields.emplace_back("image", "tiles/ground.png");
+    TEST_CHECK(s.contentHash() == base); // look fields are view only
+    for (auto& [key, value] : e.fields)
+        if (key == "solid") value = "0";
+    TEST_CHECK(s.contentHash() != base && scene::tilemapBoxes(e).empty());
+    scene::Scene empty;
+    TEST_CHECK(empty.contentHash() != base);
+}
+#endif
+
+#if MEALKIT_TEST_UI
+
+// Point lights: a built-in kind but with fields; scene object → render::PointLight (world position, linear color × intensity, disabled lights excluded)
+TEST_CASE(render, scene_point_lights) {
+    const reflect::TypeInfo* type = scene::findType(scene::kTypePointLight, nullptr);
+    TEST_CHECK(type && type->field("range") && (type->flags & reflect::kObjectCosmetic));
+    scene::Scene s;
+    scene::Entity& parent = s.add(scene::kTypeSolid, "Parent");
+    parent.position = {10, 0, 0};
+    const u32 parentId = parent.id; // if add grows the vector, earlier references become invalid
+    scene::Entity& lamp = s.add(scene::kTypePointLight, "Lamp");
+    lamp.parent = parentId;
+    lamp.position = {0, 2, 0};
+    lamp.fields = {{"color", "#FFFFFF"}, {"intensity", "2"}, {"range", "5"}};
+    scene::Entity& off = s.add(scene::kTypePointLight, "Off");
+    off.fields = {{"intensity", "0"}};
+    std::vector<render::PointLight> lights;
+    render::addSceneLights(s, lights);
+    TEST_CHECK(lights.size() == 1);
+    TEST_CHECK(lights[0].position.x == 10.0f && lights[0].position.y == 2.0f && lights[0].range == 5.0f);
+    TEST_CHECK(std::abs(lights[0].color.x - 2.0f) < 1e-5f);
+    TEST_CHECK(std::abs(render::srgbToLinear(Color::rgb(188, 188, 188)).x - 0.5f) < 0.01f);
+}
+#endif
+
+#if MEALKIT_TEST_UI
+
+// Frustum culling: camera (0,0,-10) looking at the origin (reversed-Z, near plane 0.1, far plane 100)
+TEST_CASE(render, frustum_culling) {
+    const Mat4 vp = lookAtLH({0, 0, -10}, {0, 0, 0}, {0, 1, 0}) * perspectiveReversedZ(1.0f, 1.0f, 0.1f, 100.0f);
+    const render::Frustum f = render::Frustum::fromViewProj(vp);
+    TEST_CHECK(f.count == 6);
+    TEST_CHECK(f.sphereVisible({0, 0, 0}, 1.0f));
+    TEST_CHECK(!f.sphereVisible({100, 0, 0}, 1.0f));  // to the side
+    TEST_CHECK(!f.sphereVisible({0, 0, -20}, 1.0f));  // behind
+    TEST_CHECK(!f.sphereVisible({0, 0, 200}, 1.0f));  // beyond the far plane
+    TEST_CHECK(f.sphereVisible({0, 0, 200}, 120.0f)); // straddles the far plane
+    TEST_CHECK(f.sphereVisible({8, 0, 0}, 3.0f));     // straddles a side plane (screen edge about 5.5)
+    const Vec3 pts[] = {{-1, 0, 0}, {3, 0, 0}, {1, 2, 0}};
+    const render::BoundingSphere b = render::boundingSphere(pts, 3);
+    TEST_CHECK(std::abs(b.center.x - 1.0f) < 1e-6f && std::abs(b.center.y - 1.0f) < 1e-6f && std::abs(b.radius - std::sqrt(5.0f)) < 1e-5f);
+}
+#endif
+
+} // namespace
