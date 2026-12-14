@@ -31,6 +31,7 @@ using mealkit::asset::kMaterialDoubleSided;
 using mealkit::asset::kMaterialDissolve;
 using mealkit::asset::kMaterialOutline;
 using mealkit::asset::kMaterialRim;
+using mealkit::asset::kMaterialTerrain;
 using mealkit::asset::kMaterialWind;
 using mealkit::asset::kNoMesh;
 using mealkit::asset::kNoTexture;

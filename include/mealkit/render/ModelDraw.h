@@ -19,6 +19,7 @@ public:
     MeshId createMesh(const MeshData& mesh) override;
     void replaceMesh(MeshId id, const MeshData& mesh) override;
     u32 createMaterial(const MaterialData& material) override;
+    void updateMaterial(u32 index, const MaterialData& material) override;
     u32 createTexture(const asset::CompressedTexture& texture) override;
     asset::TextureCompressor textureCompressor() const override;
     u32 createEnvironment(const std::string& file, std::string& error) override;
@@ -36,12 +37,17 @@ void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const Insta
 
 // Terrain chunks with LOD by distance (instance at the box center, culled per chunk by the draw list). Builds stale meshes first (outside a frame)
 void addTerrain(DrawList& out, asset::ModelCache& models, asset::Terrain& terrain, Vec3 center, Vec3 size, u32 color, u32 flags, Vec3 eye);
+// Same with the terrain object's look fields (layered material and splat map, ModelCache::applyTerrainLook)
+void addTerrain(DrawList& out, asset::ModelCache& models, asset::Terrain& terrain, const scene::TerrainFields& look, Vec3 center, Vec3 size,
+                u32 color, u32 flags, Vec3 eye);
 
 // A scatter object's instances (fields ScatterFields): whole cells beyond drawDistance are skipped, the rest go per instance through the draw list
 void addScatter(DrawList& out, asset::ModelCache& models, const scene::Entity& layer, Vec3 eye, u32 flags = 0);
 
 // Scene environment post values → FrameParams::post (LUT file indexed via ModelCache::lut)
 PostParams postParams(asset::ModelCache& models, const scene::PostFields& fields);
+// Scene height fog values (PostFields heightFog*) → FrameParams (they're frame values, not post: the forward shaders apply them)
+void heightFog(FrameParams& frame, const scene::PostFields& fields);
 
 // Scene reflection probe objects (scene::kTypeProbe, baked ones only) → FrameParams::probes. Positions in world coordinates (both hierarchical and flattened scenes).
 // Probes over ModelCache::probeLimit (project setting probeMaxCount) and kMaxReflectionProbes are dropped
