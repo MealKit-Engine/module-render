@@ -25,6 +25,7 @@ inline void addSceneLights(const scene::Scene& scene, std::vector<PointLight>& o
         const scene::Transform t = scene::worldTransform(scene, e);
         PointLight light{t.position, f.range, srgbToLinear(f.color) * f.intensity};
         light.castShadow = f.castShadow;
+        light.shadowSize = std::max(f.lightSize, 0.0f);
         if (f.spotAngle > 0.0f) { // spot: the cone points along the object's +z, softness moves the inner angle
             const f32 outer = std::min(f.spotAngle, 88.0f) * 0.01745329f;
             light.direction = rotate(t.rotation, Vec3{0.0f, 0.0f, 1.0f});
