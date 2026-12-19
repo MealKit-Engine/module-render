@@ -29,6 +29,7 @@ using mealkit::asset::BoneMatrix;
 using mealkit::asset::kMaterialBlend;
 using mealkit::asset::kMaterialDoubleSided;
 using mealkit::asset::kMaterialDissolve;
+using mealkit::asset::kMaterialGlow;
 using mealkit::asset::kMaterialOutline;
 using mealkit::asset::kMaterialRim;
 using mealkit::asset::kMaterialTerrain;
