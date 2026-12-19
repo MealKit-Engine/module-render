@@ -166,6 +166,13 @@ TEST_CASE(render, scene_point_lights) {
     render::addSceneLights(s, lights);
     TEST_CHECK(lights.size() == 1);
     TEST_CHECK(lights[0].position.x == 10.0f && lights[0].position.y == 2.0f && lights[0].range == 5.0f);
+    TEST_CHECK(lights[0].outerAngle == 0.0f); // no spotAngle: a point light
+    for (scene::Entity& e : s.entities) // lamp may dangle after add() grew the vector
+        if (e.name == "Lamp") e.fields = {{"color", "#FFFFFF"}, {"intensity", "2"}, {"range", "5"}, {"spotAngle", "30"}, {"spotSoftness", "0.5"}};
+    lights.clear();
+    render::addSceneLights(s, lights);
+    TEST_CHECK(lights.size() == 1 && std::abs(lights[0].outerAngle - 0.5235988f) < 1e-4f && std::abs(lights[0].innerAngle - 0.2617994f) < 1e-4f);
+    TEST_CHECK(std::abs(lights[0].direction.z - 1.0f) < 1e-5f); // unrotated: along +z
     TEST_CHECK(std::abs(lights[0].color.x - 2.0f) < 1e-5f);
     TEST_CHECK(std::abs(render::srgbToLinear(Color::rgb(188, 188, 188)).x - 0.5f) < 0.01f);
 }

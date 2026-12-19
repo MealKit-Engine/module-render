@@ -22,7 +22,15 @@ inline void addSceneLights(const scene::Scene& scene, std::vector<PointLight>& o
         if (!e.is(scene::kTypePointLight)) continue;
         const scene::PointLightFields f = scene::readObject<scene::PointLightFields>(e);
         if (f.intensity <= 0.0f || f.range <= 0.0f) continue;
-        out.push_back({scene::worldTransform(scene, e).position, f.range, srgbToLinear(f.color) * f.intensity});
+        const scene::Transform t = scene::worldTransform(scene, e);
+        PointLight light{t.position, f.range, srgbToLinear(f.color) * f.intensity};
+        if (f.spotAngle > 0.0f) { // spot: the cone points along the object's +z, softness moves the inner angle
+            const f32 outer = std::min(f.spotAngle, 88.0f) * 0.01745329f;
+            light.direction = rotate(t.rotation, Vec3{0.0f, 0.0f, 1.0f});
+            light.outerAngle = outer;
+            light.innerAngle = outer * (1.0f - std::clamp(f.spotSoftness, 0.0f, 1.0f));
+        }
+        out.push_back(light);
     }
 }
 
