@@ -211,6 +211,7 @@ void LookdevPanel::drawMaterials() {
     feature(asset::kMaterialDissolve, trf("Dissolve edge %.2f", d.dissolveEdge));
     feature(asset::kMaterialGlow, trf("Glow pulse %.2f at %.1f Hz", d.glowDepth, d.glowSpeed));
     feature(asset::kMaterialSubsurface, trf("Subsurface wrap %.2f", d.subsurfaceWrap));
+    feature(asset::kMaterialWater, trf("Water waves %.2f m", d.waterWave[0]));
     text(tr("Features"), features.empty() ? std::string(tr("none")) : features);
     std::string meshes;
     for (const std::string& m : info.meshes) meshes += (meshes.empty() ? "" : ", ") + m;
