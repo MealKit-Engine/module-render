@@ -200,6 +200,7 @@ TEST_CASE(render, frustum_culling) {
 
 } // namespace
 
+#if MEALKIT_TEST_UI // the renderer glue: not in the Linux/macOS headless build
 TEST_CASE(render, surface_params) {
     std::vector<render::SurfaceParam> params;
     std::string error;
@@ -265,3 +266,4 @@ TEST_CASE(render, surface_editor_preamble) {
     TEST_CHECK(text.find("float speed;") == text.rfind("float speed;") && text.find("float3 tint;") != std::string::npos);
     TEST_CHECK(text.find("#include \"Surface.hlsli\"") > text.find("struct SurfaceParams"));
 }
+#endif
