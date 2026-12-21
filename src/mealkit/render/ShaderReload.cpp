@@ -7,6 +7,7 @@
 
 #if MEALKIT_SHADER_HOT_RELOAD
 #include "mealkit/core/Clock.h"
+#include "mealkit/core/Hash.h"
 #include "mealkit/core/Log.h"
 #include "mealkit/platform/Paths.h"
 #include "mealkit/platform/Process.h"
@@ -14,8 +15,11 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <deque>
+#include <filesystem>
 #include <map>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -25,21 +29,34 @@ namespace mealkit::render {
 
 namespace {
 constexpr u32 kSurfaceMagic = 0x3346534Du; // "MSF3"
+
+// A blob is its size and its bytes
+void putBlob(std::string& out, const std::string& bytes) {
+    const u32 size = static_cast<u32>(bytes.size());
+    out.append(reinterpret_cast<const char*>(&size), 4);
+    out += bytes;
+}
+
+bool getBlob(const std::string& bytes, size_t& at, std::string& into) {
+    u32 size = 0;
+    if (at + 4 > bytes.size()) return false;
+    std::memcpy(&size, bytes.data() + at, 4);
+    at += 4;
+    if (size > bytes.size() - at) return false;
+    into.assign(bytes, at, size);
+    at += size;
+    return true;
+}
 } // namespace
 
 // Magic, then blobs (size, bytes): the declaration lines, then for DXIL and for SPIR-V a pixel shader per lighting model and
 // the vertex shaders (empty without surfOffset)
 std::string writeCookedSurface(const std::string& params, const ShaderReloader::SurfaceBytes (&code)[2]) {
     std::string out(reinterpret_cast<const char*>(&kSurfaceMagic), 4);
-    const auto blob = [&out](const std::string& bytes) {
-        const u32 size = static_cast<u32>(bytes.size());
-        out.append(reinterpret_cast<const char*>(&size), 4);
-        out += bytes;
-    };
-    blob(params);
+    putBlob(out, params);
     for (const ShaderReloader::SurfaceBytes& format : code) {
-        for (const std::string& bytes : format.ps) blob(bytes);
-        for (const std::string& bytes : format.vs) blob(bytes);
+        for (const std::string& bytes : format.ps) putBlob(out, bytes);
+        for (const std::string& bytes : format.vs) putBlob(out, bytes);
     }
     return out;
 }
@@ -56,16 +73,7 @@ bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params
     size_t at = 4;
     u32 magic = 0;
     if (bytes.size() < 4 || (std::memcpy(&magic, bytes.data(), 4), magic != kSurfaceMagic)) return false;
-    const auto blob = [&bytes, &at](std::string& into) {
-        u32 size = 0;
-        if (at + 4 > bytes.size()) return false;
-        std::memcpy(&size, bytes.data() + at, 4);
-        at += 4;
-        if (size > bytes.size() - at) return false;
-        into.assign(bytes, at, size);
-        at += size;
-        return true;
-    };
+    const auto blob = [&bytes, &at](std::string& into) { return getBlob(bytes, at, into); };
     ShaderReloader::SurfaceBytes code[2];
     if (!blob(params)) return false;
     for (ShaderReloader::SurfaceBytes& format : code) {
@@ -87,6 +95,94 @@ const char* const kProfiles[2] = {"vs_6_6", "ps_6_6"}; // same as mkrender_shade
 } // namespace
 
 namespace {
+// Compiled surface shaders kept on disk, so opening a project doesn't run DXC again. The name is a hash of everything that
+// goes into the compile: the compiler, the options, the wrapper and the contents of every file it includes
+constexpr u32 kCacheMagic = 0x3143534Du; // "MSC1"
+constexpr size_t kCacheEntries = 200;    // every edit of a shader adds one; the oldest go
+
+std::string cacheKey(const std::string& dxc, const std::string& flags, const std::string& sourceDir, const std::string& wrapper) {
+    Hasher hash;
+    const auto add = [&hash](const std::string& text) {
+        hash.add(static_cast<u64>(text.size()));
+        hash.bytes(text.data(), text.size());
+    };
+    add(dxc);
+    hash.add(static_cast<u64>(fileWriteTime(dxc)));
+    add(flags);
+    add(wrapper);
+    // Every #include, also those under #if: hashing a file too many only costs a compile
+    std::vector<std::pair<std::string, std::string>> texts = {{sourceDir, wrapper}}; // folder, contents
+    std::set<std::string> seen;
+    for (size_t i = 0; i < texts.size(); ++i) {
+        const std::string folder = texts[i].first;
+        std::istringstream lines(texts[i].second);
+        for (std::string line; std::getline(lines, line);) {
+            size_t at = line.find_first_not_of(" \t");
+            if (at == std::string::npos || line[at] != '#') continue;
+            at = line.find_first_not_of(" \t", at + 1);
+            if (at == std::string::npos || line.compare(at, 7, "include") != 0) continue;
+            const size_t open = line.find_first_of("\"<", at + 7);
+            const size_t close = open == std::string::npos ? open : line.find_first_of("\">", open + 1);
+            if (close == std::string::npos) continue;
+            const std::string name = line.substr(open + 1, close - open - 1);
+            // Beside the including file, then the -I folder, then as written (an absolute path)
+            for (const std::string& path : {folder + "/" + name, sourceDir + "/" + name, name}) {
+                std::string text;
+                if (!fileExists(path) || !readTextFile(path, text)) continue;
+                if (seen.insert(path).second) {
+                    add(path);
+                    add(text);
+                    texts.emplace_back(std::filesystem::path(path).parent_path().string(), std::move(text));
+                }
+                break;
+            }
+        }
+    }
+    char name[17];
+    std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(hash.value));
+    return name;
+}
+
+// false = no entry, or one that isn't whole
+bool readCache(const std::string& path, ShaderReloader::SurfaceBytes& out, ShaderCounts* counts) {
+    std::string bytes;
+    u32 magic = 0;
+    size_t at = 4;
+    if (!fileExists(path) || !readTextFile(path, bytes) || bytes.size() < 4) return false;
+    std::memcpy(&magic, bytes.data(), 4);
+    if (magic != kCacheMagic) return false;
+    ShaderReloader::SurfaceBytes code;
+    code.maxOffset = out.maxOffset; // from the file's own //@vertex line
+    for (std::string& into : code.ps)
+        if (!getBlob(bytes, at, into) || into.empty()) return false;
+    for (std::string& into : code.vs)
+        if (!getBlob(bytes, at, into) || into.empty() != (code.maxOffset <= 0.0f)) return false;
+    std::string block;
+    if (!getBlob(bytes, at, block) || block.size() != sizeof(ShaderCounts) * ShaderReloader::kSurfaceVariants || at != bytes.size())
+        return false;
+    std::memcpy(counts, block.data(), block.size());
+    out = std::move(code);
+    return true;
+}
+
+void writeCache(const std::string& folder, const std::string& path, const ShaderReloader::SurfaceBytes& code, const ShaderCounts* counts) {
+    std::string bytes(reinterpret_cast<const char*>(&kCacheMagic), 4);
+    for (const std::string& blob : code.ps) putBlob(bytes, blob);
+    for (const std::string& blob : code.vs) putBlob(bytes, blob);
+    putBlob(bytes, std::string(reinterpret_cast<const char*>(counts), sizeof(ShaderCounts) * ShaderReloader::kSurfaceVariants));
+    if (!createDirectories(folder) || !writeTextFile(path, bytes)) {
+        MEALKIT_WARN("Surface shader: cannot write the cache %s", path.c_str());
+        return;
+    }
+    std::error_code ec;
+    std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> entries;
+    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+        entries.emplace_back(it->last_write_time(ec), it->path());
+    if (entries.size() <= kCacheEntries) return;
+    std::sort(entries.begin(), entries.end());
+    for (size_t i = 0; i < entries.size() - kCacheEntries; ++i) std::filesystem::remove(entries[i].second, ec);
+}
+
 // Forward.hlsl PSMain per lighting model with the file's surf(), and with "//@vertex" its vertex entry points with surfOffset
 bool compileVariants(const std::string& dxc, const std::string& sourceDir, const std::string& outDir, const std::string& file,
                      const std::string& flags, ShaderReloader::SurfaceBytes& out, std::string* log = nullptr, ShaderCounts* counts = nullptr) {
@@ -103,9 +199,16 @@ bool compileVariants(const std::string& dxc, const std::string& sourceDir, const
         return false;
     }
     const std::string vertex = out.maxOffset > 0.0f ? "#define MK_SURFACE_VERTEX " + std::to_string(out.maxOffset) + "\n" : std::string();
-    if (!writeTextFile(wrapper, "#include \"SurfaceTexture.hlsli\"\n" + surfaceParamsHlsl(params) + "#include \"Surface.hlsli\"\n#include \"" +
-                                    file + "\"\n#define MK_SURFACE 1\n" + vertex + "#include \"Forward.hlsl\"\n"))
-        return false;
+    const std::string includes = "#include \"SurfaceTexture.hlsli\"\n" + surfaceParamsHlsl(params) + "#include \"Surface.hlsli\"\n#include \"" +
+                                 file + "\"\n#define MK_SURFACE 1\n" + vertex + "#include \"Forward.hlsl\"\n";
+    // Only the callers that want counts (compileSurface) use the cache: the export cook compiles other options once
+    const std::string cacheDir = outDir + "/surface-cache";
+    std::string cached;
+    if (counts) {
+        cached = cacheDir + "/" + cacheKey(dxc, flags, sourceDir, includes) + ".bin";
+        if (readCache(cached, out, counts)) return true;
+    }
+    if (!writeTextFile(wrapper, includes)) return false;
     // SPIR-V renames every entry point to VSMain/PSMain, which the Vulkan backend builds pipelines with
     const bool spirv = flags.find("-spirv") != std::string::npos;
     const auto compile = [&](const char* profile, const char* entry, const char* renamed, const std::string& define,
@@ -136,6 +239,8 @@ bool compileVariants(const std::string& dxc, const std::string& sourceDir, const
     const char* const entries[3] = {"VSMain", "VSOutline", "VSVelocity"}; // the order of mkrender::SurfaceVertexCode
     for (u32 i = 0; out.maxOffset > 0.0f && i < ShaderReloader::kSurfaceVertexVariants; ++i)
         if (!compile(kProfiles[0], entries[i / 2], "VSMain", i % 2 ? " -D SKINNED=1" : "", {}, out.vs[i])) return false;
+    // Not stored if a file changed while DXC ran
+    if (counts && cached == cacheDir + "/" + cacheKey(dxc, flags, sourceDir, includes) + ".bin") writeCache(cacheDir, cached, out, counts);
     return true;
 }
 } // namespace
