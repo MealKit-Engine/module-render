@@ -1,16 +1,54 @@
 #include "mealkit/render/ShaderReload.h"
 
+#include "mealkit/render/SurfaceCook.h"
+
+#include <cstring>
+
 #if MEALKIT_SHADER_HOT_RELOAD
 #include "mealkit/core/Clock.h"
 #include "mealkit/core/Log.h"
 #include "mealkit/platform/Paths.h"
 #include "mealkit/platform/Process.h"
 
+#include <chrono>
 #include <deque>
+#include <thread>
 #include <vector>
 #endif
 
 namespace mealkit::render {
+
+namespace {
+constexpr u32 kSurfaceMagic = 0x3146534Du; // "MSF1"
+} // namespace
+
+// Magic, then six blobs (size, bytes): DXIL per lighting model, then SPIR-V
+std::string writeCookedSurface(const std::string (&code)[2][ShaderReloader::kSurfaceVariants]) {
+    std::string out(reinterpret_cast<const char*>(&kSurfaceMagic), 4);
+    for (const auto& format : code)
+        for (const std::string& blob : format) {
+            const u32 size = static_cast<u32>(blob.size());
+            out.append(reinterpret_cast<const char*>(&size), 4);
+            out += blob;
+        }
+    return out;
+}
+
+bool readCookedSurface(const std::string& bytes, bool spirv, std::string (&out)[ShaderReloader::kSurfaceVariants]) {
+    size_t at = 4;
+    u32 magic = 0;
+    if (bytes.size() < 4 || (std::memcpy(&magic, bytes.data(), 4), magic != kSurfaceMagic)) return false;
+    for (u32 i = 0; i < 2 * ShaderReloader::kSurfaceVariants; ++i) {
+        u32 size = 0;
+        if (at + 4 > bytes.size()) return false;
+        std::memcpy(&size, bytes.data() + at, 4);
+        at += 4;
+        if (!size || size > bytes.size() - at) return false;
+        if ((i >= ShaderReloader::kSurfaceVariants) == spirv) out[i % ShaderReloader::kSurfaceVariants].assign(bytes, at, size);
+        at += size;
+    }
+    return true;
+}
 
 #if MEALKIT_SHADER_HOT_RELOAD
 
@@ -18,6 +56,54 @@ namespace {
 constexpr f64 kCheckSeconds = 0.5;         // interval for checking file times
 const char* const kProfiles[2] = {"vs_6_6", "ps_6_6"}; // same as mkrender_shader in MkRender's CMakeLists.txt
 } // namespace
+
+namespace {
+// Forward.hlsl PSMain per lighting model with the file's surf()
+bool compileVariants(const std::string& dxc, const std::string& sourceDir, const std::string& outDir, const std::string& file,
+                     const std::string& flags, std::string (&out)[ShaderReloader::kSurfaceVariants]) {
+    // The wrapper only includes, so DXC reports errors at the surface file's own lines (mkrender_surface_shader in MkRender's CMakeLists.txt)
+    const std::string wrapper = outDir + "/surface.wrapper.hlsl", binary = outDir + "/surface.bin";
+    if (!writeTextFile(wrapper, "#include \"Surface.hlsli\"\n#include \"" + file + "\"\n#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n")) return false;
+    const std::string entry = flags.find("-spirv") != std::string::npos ? " -fspv-entrypoint-name=PSMain" : "";
+    for (u32 i = 0; i < ShaderReloader::kSurfaceVariants; ++i) {
+        const std::string line = "\"" + dxc + "\" -nologo -T " + kProfiles[1] + " -E PSMain " + flags + entry + " -D LIGHTING_MODEL=" +
+                                 std::to_string(i) + " -I \"" + sourceDir + "\" -Fo \"" + binary + "\" \"" + wrapper + "\"";
+        ChildProcess process;
+        std::string output;
+        if (!process.start(line, sourceDir)) {
+            MEALKIT_WARN("Surface shader: cannot run %s", dxc.c_str());
+            return false;
+        }
+        while (process.poll(output)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (process.exitCode() != 0) {
+            MEALKIT_ERROR("Surface shader %s failed to compile\n%s", file.c_str(), output.c_str());
+            return false;
+        }
+        if (!readTextFile(binary, out[i])) return false;
+    }
+    return true;
+}
+} // namespace
+
+bool cookSurfaceShader(const std::string& file, std::string& out, std::string& error) {
+    const std::string outDir = MEALKIT_SHADER_HOT_DIR, dxc = MEALKIT_SHADER_DXC_PATH, sourceDir = MEALKIT_SHADER_SOURCE_DIR;
+    if (!directoryExists(sourceDir) || !fileExists(dxc) || !createDirectories(outDir)) {
+        error = "surface shaders need DXC and the engine's shader folder (build the engine on this PC)";
+        return false;
+    }
+    // Release options of MkRender's CMakeLists.txt, both formats whatever this build's backend is
+    const char* const flags[2] = {"-O3 -Qstrip_debug -Qstrip_reflect",
+                                  "-O3 -spirv -fspv-target-env=vulkan1.1 -fspv-extension=SPV_EXT_descriptor_indexing "
+                                  "-fspv-extension=SPV_EXT_demote_to_helper_invocation"};
+    std::string code[2][ShaderReloader::kSurfaceVariants];
+    for (u32 f = 0; f < 2; ++f)
+        if (!compileVariants(dxc, sourceDir, outDir, file, flags[f], code[f])) {
+            error = "does not compile (see the log)";
+            return false;
+        }
+    out = writeCookedSurface(code);
+    return true;
+}
 
 struct ShaderReloader::Impl {
     struct Program {
@@ -27,6 +113,13 @@ struct ShaderReloader::Impl {
         Apply apply;
         unsigned long long time = 0;
     };
+    struct SurfaceFile {
+        std::string file;
+        SurfaceApply apply;
+        unsigned long long time = 0;
+    };
+    std::vector<SurfaceFile> surfaces;
+    unsigned long long surfaceIncludeTime = 0;
     std::vector<Program> programs;
     std::string sourceDir = MEALKIT_SHADER_SOURCE_DIR;
     std::string outDir = MEALKIT_SHADER_HOT_DIR;
@@ -102,6 +195,16 @@ void ShaderReloader::add(const char* file, Apply apply, const char* vsEntry, con
     m->programs.push_back(std::move(p));
 }
 
+bool ShaderReloader::compileSurface(const std::string& file, std::string (&out)[kSurfaceVariants]) {
+    return m->enabled && compileVariants(m->dxc, m->sourceDir, m->outDir, file, MEALKIT_SHADER_HOT_FLAGS, out);
+}
+
+void ShaderReloader::watchSurface(const std::string& file, SurfaceApply apply) {
+    if (!m->enabled) return;
+    m->surfaceIncludeTime = fileWriteTime(m->source("Surface.hlsli"));
+    m->surfaces.push_back({file, std::move(apply), fileWriteTime(file)});
+}
+
 void ShaderReloader::update() {
     if (!m->enabled) return;
     if (m->busy) {
@@ -132,6 +235,18 @@ void ShaderReloader::update() {
     const unsigned long long include = fileWriteTime(m->source("Bindless.hlsli"));
     const bool all = include != m->includeTime; // all when the common header changes
     m->includeTime = include;
+    const unsigned long long surfaceInclude = fileWriteTime(m->source("Surface.hlsli"));
+    const bool allSurfaces = all || surfaceInclude != m->surfaceIncludeTime;
+    m->surfaceIncludeTime = surfaceInclude;
+    for (Impl::SurfaceFile& s : m->surfaces) {
+        const unsigned long long t = fileWriteTime(s.file);
+        if (t == s.time && !allSurfaces) continue;
+        s.time = t;
+        std::string code[kSurfaceVariants];
+        if (!compileSurface(s.file, code)) continue;
+        const rhi::ShaderCode ps[kSurfaceVariants] = {{code[0].data(), code[0].size()}, {code[1].data(), code[1].size()}, {code[2].data(), code[2].size()}};
+        if (s.apply(ps)) MEALKIT_INFO("Shader reloaded: %s", s.file.c_str());
+    }
     for (size_t i = 0; i < m->programs.size(); ++i) {
         const unsigned long long t = fileWriteTime(m->source(m->programs[i].file));
         if (t != m->programs[i].time || all) m->enqueue(i);
@@ -146,6 +261,12 @@ ShaderReloader::ShaderReloader() = default;
 ShaderReloader::~ShaderReloader() = default;
 bool ShaderReloader::enabled() const { return false; }
 void ShaderReloader::add(const char*, Apply, const char*, const char*, const char*) {}
+bool ShaderReloader::compileSurface(const std::string&, std::string (&)[kSurfaceVariants]) { return false; }
+void ShaderReloader::watchSurface(const std::string&, SurfaceApply) {}
+bool cookSurfaceShader(const std::string&, std::string&, std::string& error) {
+    error = "this build can't compile shaders";
+    return false;
+}
 void ShaderReloader::update() {}
 
 #endif

@@ -3,7 +3,9 @@
 #include "mealkit/core/Log.h"
 #include "mealkit/jobs/Jobs.h"
 #include "mealkit/platform/Image.h"
+#include "mealkit/platform/Paths.h"
 #include "mealkit/render/ShaderReload.h"
+#include "mealkit/render/SurfaceCook.h"
 #include "mealkit/rhi/GpuCapture.h"
 
 namespace mealkit::render {
@@ -56,7 +58,40 @@ bool Renderer::init(const RendererDesc& desc) {
     return mkrender::Renderer::init(d);
 }
 
+u32 Renderer::surfaceShader(const std::string& file) {
+    static_assert(ShaderReloader::kSurfaceVariants == kLightingModelCount);
+    if (const auto it = m_surfaces.find(file); it != m_surfaces.end()) return it->second;
+    u32& id = m_surfaces[file];
+    constexpr u32 kCount = ShaderReloader::kSurfaceVariants;
+    std::string code[kCount];
+    const bool source = m_shaderReload && m_shaderReload->enabled() && fileExists(file);
+    if (source) {
+        if (!m_shaderReload->compileSurface(file, code)) {
+            // A stand-in that changes nothing, so the fixed file takes its place through the reload
+            const std::string stub = std::string(userDataDirectory()) + "/MealKit/passthrough.surface.hlsl";
+            if (!createDirectories(parentDirectory(stub)) || !writeTextFile(stub, "Surface surf(SurfaceInput input) { return input.base; }\n") ||
+                !m_shaderReload->compileSurface(stub, code))
+                return 0;
+        }
+    } else {
+        const std::string backend = mkrhi::backendName();
+        std::string bytes;
+        if (backend == "webgpu" || !readTextFile(file + kCookedSurfaceSuffix, bytes) || !readCookedSurface(bytes, backend == "vulkan", code)) {
+            MEALKIT_WARN("Surface shader %s: not cooked for this build, the material draws without it", file.c_str());
+            return 0;
+        }
+    }
+    const rhi::ShaderCode ps[kCount] = {{code[0].data(), code[0].size()}, {code[1].data(), code[1].size()}, {code[2].data(), code[2].size()}};
+    id = createSurfaceShader(ps);
+    if (id && source) {
+        const u32 surface = id;
+        m_shaderReload->watchSurface(file, [this, surface](const rhi::ShaderCode (&next)[kCount]) { return updateSurfaceShader(surface, next); });
+    }
+    return id;
+}
+
 void Renderer::shutdown() {
+    m_surfaces.clear();
     mkrender::Renderer::shutdown();
     m_shaderReload.reset();
     if (m_jobs) {

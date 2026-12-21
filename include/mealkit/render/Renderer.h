@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 namespace mealkit {
 struct Image; // platform/Image.h
@@ -50,11 +51,15 @@ public:
     // The engine's Image (platform/Image.h) for the toon ramp and offscreen captures; converted to mkrender::Image
     void setToonRamp(const mealkit::Image* ramp);
     void captureTarget(rhi::RenderTarget target, mealkit::Image* out);
+    // The id of a project surface shader file for setMaterialSurface, compiled on first use and reloaded when it changes. A file
+    // with errors draws as the plain material until fixed. 0 where shader hot reload is off (shipping builds: not cooked yet)
+    u32 surfaceShader(const std::string& file);
     // mkrender::Renderer::endFrame, then hands a finished captureTarget to its Image
     void endFrame();
 
 private:
     std::unique_ptr<ShaderReloader> m_shaderReload;
+    std::unordered_map<std::string, u32> m_surfaces; // file -> mkrender surface id
     std::string m_capturePath;
     mkrender::Image m_targetCapture;
     mealkit::Image* m_targetOut = nullptr;

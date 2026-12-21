@@ -20,6 +20,10 @@ void ModelUploader::replaceMesh(MeshId id, const MeshData& mesh) { m_renderer.re
 u32 ModelUploader::createMaterial(const MaterialData& material) { return m_renderer.createMaterial(material); }
 void ModelUploader::updateMaterial(u32 index, const MaterialData& material) { m_renderer.updateMaterial(index, material); }
 
+void ModelUploader::setMaterialSurface(u32 material, const std::string& name) {
+    m_renderer.setMaterialSurface(material, m_renderer.surfaceShader(asset::ModelCache::assetsRoot() + "/shaders/" + name + ".surface.hlsl"));
+}
+
 // Textures: compressed by the import (read from the texture cache or compressed, render/TextureCache.cpp), uploaded here
 u32 ModelUploader::createTexture(const asset::CompressedTexture& t) {
     return m_renderer.createTexture({t.width, t.height, t.mipLevels, textureFormat(t.format), t.data.data()});
