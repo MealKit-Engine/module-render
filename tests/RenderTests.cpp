@@ -255,3 +255,13 @@ TEST_CASE(render, surface_texture_params) {
     TEST_CHECK(block[0] == 0.0f && block[1] == 8.0f); // a texture that can't be loaded reads as none
     TEST_CHECK(!render::parseSurfaceParams("//@param texture a ../b.png", "x.hlsl", params, error));
 }
+
+TEST_CASE(render, surface_editor_preamble) {
+    std::vector<render::SurfaceParam> a, b;
+    std::string error;
+    TEST_CHECK(render::parseSurfaceParams("//@param float speed 1\n", "a", a, error) && render::parseSurfaceParams("//@param float speed 2\n//@param color tint 1 1 1\n", "b", b, error));
+    a.insert(a.end(), b.begin(), b.end());
+    const std::string text = render::surfaceEditorPreamble(a);
+    TEST_CHECK(text.find("float speed;") == text.rfind("float speed;") && text.find("float3 tint;") != std::string::npos);
+    TEST_CHECK(text.find("#include \"Surface.hlsli\"") > text.find("struct SurfaceParams"));
+}

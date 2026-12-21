@@ -41,6 +41,14 @@ std::string writeCookedSurface(const std::string& params, const std::string (&co
     return out;
 }
 
+std::string surfaceIncludeDirectory() {
+#if MEALKIT_SHADER_HOT_RELOAD
+    return MEALKIT_SHADER_SOURCE_DIR;
+#else
+    return {};
+#endif
+}
+
 bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params, std::string (&out)[ShaderReloader::kSurfaceVariants]) {
     size_t at = 4;
     u32 magic = 0;
