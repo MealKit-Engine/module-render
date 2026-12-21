@@ -60,6 +60,8 @@ public:
     u32 surfaceShader(const std::string& file);
     // Draws the material with that file, its parameters set from the material's values (the file's defaults for the rest)
     void setMaterialSurfaceFile(u32 material, const std::string& file, const std::vector<asset::SurfaceValue>& values);
+    // Every surface shader asked for so far, with its cost (empty without shader hot reload)
+    std::vector<SurfaceStats> surfaceStats();
     // Compile errors of the surface shaders that are broken right now (the material keeps the last shader that compiled)
     std::vector<SurfaceProblem> surfaceProblems() const;
     // For [Look Dev]: the parameters of a material's surface shader (nullptr = it has none), its file, and a value to read or
@@ -77,6 +79,8 @@ private:
         std::string file;
         std::vector<asset::SurfaceValue> values;
     };
+    // The stand-in that changes nothing: drawn for a broken file, and the baseline the counts are measured against
+    static std::string passthroughSurface();
     static void readSurfaceParams(const std::string& file, std::vector<SurfaceParam>& out);
     void applySurfaceValues(u32 material, const SurfaceMaterial& state);
 
@@ -84,6 +88,7 @@ private:
     std::unordered_map<u32, std::vector<SurfaceParam>> m_surfaceParams; // by mkrender surface id
     std::unordered_map<u32, SurfaceMaterial> m_surfaceMaterials;        // by material
     std::map<std::string, std::vector<SurfaceProblem>> m_surfaceErrors;  // by file
+    std::vector<ShaderCounts> m_surfaceBaseline;                         // per lighting model, measured on first use
     std::unordered_map<std::string, u32> m_surfaces; // file -> mkrender surface id
     std::string m_capturePath;
     mkrender::Image m_targetCapture;

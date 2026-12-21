@@ -230,3 +230,13 @@ TEST_CASE(render, surface_problems) {
     const auto elsewhere = render::surfaceProblemsFrom("a.surface.hlsl", "/s/Forward.hlsl:1073:21: error: no matching function 'surf'");
     TEST_CHECK(elsewhere.size() == 1 && elsewhere[0].line == 1 && elsewhere[0].file == "a.surface.hlsl");
 }
+
+TEST_CASE(render, surface_counts) {
+    const render::ShaderCounts spirv = render::countShader("%1 = OpTypeVoid\n     %PSMain = OpFunction %void None %3\n          %5 = OpLabel\n"
+                                                           "         %6 = OpLoad %float %x\n         %7 = OpImageSampleImplicitLod %v4float %a %b\n"
+                                                           "               OpReturn\n               OpFunctionEnd\n");
+    TEST_CHECK(spirv.instructions == 3 && spirv.samples == 1);
+    const render::ShaderCounts dxil = render::countShader("target triple\ndefine void @PSMain() {\n  %1 = call float @dx.op.sample.f32(i32 60)\n"
+                                                          "; <label>:2\n  ret void\n}\n");
+    TEST_CHECK(dxil.instructions == 2 && dxil.samples == 1);
+}

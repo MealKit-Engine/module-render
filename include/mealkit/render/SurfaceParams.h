@@ -39,4 +39,21 @@ struct SurfaceProblem {
 // always at least one
 std::vector<SurfaceProblem> surfaceProblemsFrom(const std::string& file, const std::string& output);
 
+// Budgets (docs/DECISIONS.md 2026-12-21): instructions and texture samples in DXC's listing (SPIR-V or DXIL), an estimate
+struct ShaderCounts {
+    u32 instructions = 0;
+    u32 samples = 0;
+};
+ShaderCounts countShader(const std::string& listing);
+
+// A project surface shader as the editor lists it. The counts are the net change from the plain material (the most expensive
+// lighting model): 0 when surf() replaces more of the material's work than it adds. A loop's body counts once
+struct SurfaceStats {
+    std::string file;
+    bool broken = false; // doesn't compile now: the counts are the last good ones, or 0
+    ShaderCounts added;
+    u32 pipelines = 0;
+    u32 materials = 0; // materials loaded with it
+};
+
 } // namespace mealkit::render

@@ -74,10 +74,8 @@ u32 Renderer::surfaceShader(const std::string& file) {
         if (!m_shaderReload->compileSurface(file, code, &log)) {
             m_surfaceErrors[file] = surfaceProblemsFrom(file, log);
             // A stand-in that changes nothing, so the fixed file takes its place through the reload
-            const std::string stub = std::string(userDataDirectory()) + "/MealKit/passthrough.surface.hlsl";
-            if (!createDirectories(parentDirectory(stub)) || !writeTextFile(stub, "Surface surf(SurfaceInput input) { return input.base; }\n") ||
-                !m_shaderReload->compileSurface(stub, code))
-                return 0;
+            const std::string stub = passthroughSurface();
+            if (stub.empty() || !m_shaderReload->compileSurface(stub, code)) return 0;
         }
     } else {
         const std::string backend = mkrhi::backendName();
@@ -97,6 +95,7 @@ u32 Renderer::surfaceShader(const std::string& file) {
             if (!updateSurfaceShader(surface, next)) return false;
             // The declarations may have changed with the code: lay every material's values out again
             m_surfaceErrors.erase(file);
+            m_surfaceBaseline.clear(); // the renderer's own shader may be what changed
             readSurfaceParams(file, m_surfaceParams[surface]);
             for (auto& [material, state] : m_surfaceMaterials)
                 if (state.surface == surface) applySurfaceValues(material, state);
@@ -104,6 +103,46 @@ u32 Renderer::surfaceShader(const std::string& file) {
         }, [this, file](const std::string& log) { m_surfaceErrors[file] = surfaceProblemsFrom(file, log); });
     }
     return id;
+}
+
+std::string Renderer::passthroughSurface() {
+    const std::string stub = std::string(userDataDirectory()) + "/MealKit/passthrough.surface.hlsl";
+    if (!createDirectories(parentDirectory(stub)) || !writeTextFile(stub, "Surface surf(SurfaceInput input) { return input.base; }\n")) return {};
+    return stub;
+}
+
+std::vector<SurfaceStats> Renderer::surfaceStats() {
+    std::vector<SurfaceStats> out;
+    if (!m_shaderReload || !m_shaderReload->enabled() || m_surfaces.empty()) return out;
+    constexpr u32 kCount = ShaderReloader::kSurfaceVariants;
+    ShaderCounts counts[kCount];
+    if (m_surfaceBaseline.empty()) {
+        std::string code[kCount];
+        const std::string stub = passthroughSurface();
+        // Tried once: a failure leaves a baseline nothing is above, so the list doesn't recompile on every call
+        const ShaderCounts none{~0u, ~0u};
+        m_surfaceBaseline.assign(kCount, none);
+        if (!stub.empty() && m_shaderReload->compileSurface(stub, code) && m_shaderReload->surfaceCounts(stub, counts))
+            m_surfaceBaseline.assign(counts, counts + kCount);
+    }
+    const auto over = [](u32 value, u32 base) { return value > base ? value - base : 0u; };
+    for (const auto& [file, surface] : m_surfaces) {
+        if (!fileExists(file)) continue; // deleted or renamed while the editor runs
+        SurfaceStats stats;
+        stats.file = file;
+        stats.broken = m_surfaceErrors.count(file) != 0;
+        stats.pipelines = 2 * 2 * kCount; // skinned x two sided x lighting model (mkrender createSurfaceShader)
+        if (m_shaderReload->surfaceCounts(file, counts))
+            for (u32 i = 0; i < kCount; ++i) {
+                stats.added.instructions = std::max(stats.added.instructions, over(counts[i].instructions, m_surfaceBaseline[i].instructions));
+                stats.added.samples = std::max(stats.added.samples, over(counts[i].samples, m_surfaceBaseline[i].samples));
+            }
+        for (const auto& [material, state] : m_surfaceMaterials)
+            if (surface && state.surface == surface) ++stats.materials;
+        out.push_back(std::move(stats));
+    }
+    std::sort(out.begin(), out.end(), [](const SurfaceStats& a, const SurfaceStats& b) { return a.file < b.file; });
+    return out;
 }
 
 std::vector<SurfaceProblem> Renderer::surfaceProblems() const {
@@ -167,6 +206,7 @@ void Renderer::shutdown() {
     m_surfaceParams.clear();
     m_surfaceMaterials.clear();
     m_surfaceErrors.clear();
+    m_surfaceBaseline.clear();
     mkrender::Renderer::shutdown();
     m_shaderReload.reset();
     if (m_jobs) {

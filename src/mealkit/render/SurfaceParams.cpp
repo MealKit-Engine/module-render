@@ -120,4 +120,28 @@ std::vector<SurfaceProblem> surfaceProblemsFrom(const std::string& file, const s
     return out;
 }
 
+ShaderCounts countShader(const std::string& listing) {
+    ShaderCounts out;
+    std::istringstream lines(listing);
+    bool inside = false;
+    for (std::string line; std::getline(lines, line);) {
+        if (!inside) { // SPIR-V "%x = OpFunction", DXIL "define void @PSMain() {"
+            inside = line.find(" OpFunction ") != std::string::npos || line.compare(0, 7, "define ") == 0;
+            continue;
+        }
+        if (line.find("OpFunctionEnd") != std::string::npos || line.compare(0, 1, "}") == 0) {
+            inside = false;
+            continue;
+        }
+        const size_t at = line.find_first_not_of(" \t");
+        // Comments, DXIL block labels and SPIR-V labels aren't instructions
+        if (at == std::string::npos || line[at] == ';' || line.find("OpLabel") != std::string::npos) continue;
+        if (line.find("Op") == std::string::npos && at == 0) continue;
+        ++out.instructions;
+        for (const char* sample : {"OpImageSample", "OpImageGather", "@dx.op.sample", "@dx.op.textureGather"})
+            if (line.find(sample) != std::string::npos) ++out.samples;
+    }
+    return out;
+}
+
 } // namespace mealkit::render
