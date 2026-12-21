@@ -6,6 +6,7 @@
 #include "mealkit/platform/Paths.h"
 #include "mealkit/render/ShaderReload.h"
 #include "mealkit/render/SurfaceCook.h"
+#include "mealkit/render/TextureCache.h"
 
 #include <algorithm>
 #include "mealkit/rhi/GpuCapture.h"
@@ -158,8 +159,28 @@ void Renderer::readSurfaceParams(const std::string& file, std::vector<SurfacePar
 
 void Renderer::applySurfaceValues(u32 material, const SurfaceMaterial& state) {
     f32 block[kSurfaceParamFloats];
-    packSurfaceParams(m_surfaceParams[state.surface], state.values, block);
+    const std::string assets = parentDirectory(parentDirectory(state.file)); // <assets>/shaders/<name>.surface.hlsl
+    packSurfaceParams(m_surfaceParams[state.surface], state.values, block,
+                      [this, &assets](const std::string& path, asset::TextureUsage usage) { return surfaceTextureIndex(assets, path, usage); });
     setMaterialSurfaceParams(material, block);
+}
+
+u32 Renderer::surfaceTextureIndex(const std::string& assets, const std::string& path, asset::TextureUsage usage) {
+    const std::string source = assets + "/" + path, key = assets + "/" + cookedTexturePath(path, usage);
+    const bool exists = fileExists(source);
+    const unsigned long long time = exists ? fileWriteTime(source) : 0;
+    if (const auto it = m_surfaceTextures.find(key); it != m_surfaceTextures.end() && it->second.first == time) return it->second.second;
+    u32& index = (m_surfaceTextures[key] = {time, ~0u}).second;
+    CompressedTexture texture;
+    std::string bytes, error;
+    const bool loaded = exists ? readTextFile(source, bytes) && loadCompressedTexture(bytes.data(), bytes.size(), usage, texture, error)
+                               : readTextFile(key, bytes) && readCompressedTextureBytes(bytes, texture);
+    if (!loaded) {
+        MEALKIT_WARN("Surface texture %s: %s", path.c_str(), error.empty() ? "cannot read the file" : error.c_str());
+        return index;
+    }
+    index = createTexture({texture.width, texture.height, texture.mipLevels, textureFormat(texture.format), texture.data.data()});
+    return index;
 }
 
 void Renderer::setMaterialSurfaceFile(u32 material, const std::string& file, const std::vector<asset::SurfaceValue>& values) {
@@ -184,10 +205,10 @@ std::string Renderer::materialSurfaceFile(u32 material) const {
 }
 
 asset::SurfaceValue Renderer::materialSurfaceValue(u32 material, const SurfaceParam& param) const {
-    asset::SurfaceValue out{param.name, param.count, {param.value[0], param.value[1], param.value[2], param.value[3]}};
+    asset::SurfaceValue out{param.name, param.texture ? 0u : param.count, {param.value[0], param.value[1], param.value[2], param.value[3]}, param.path};
     if (const auto it = m_surfaceMaterials.find(material); it != m_surfaceMaterials.end())
         for (const asset::SurfaceValue& v : it->second.values)
-            if (v.name == param.name && v.count == param.count) out = v;
+            if (v.name == param.name && v.count == out.count) out = v;
     return out;
 }
 
@@ -206,6 +227,7 @@ void Renderer::shutdown() {
     m_surfaceParams.clear();
     m_surfaceMaterials.clear();
     m_surfaceErrors.clear();
+    m_surfaceTextures.clear();
     m_surfaceBaseline.clear();
     mkrender::Renderer::shutdown();
     m_shaderReload.reset();

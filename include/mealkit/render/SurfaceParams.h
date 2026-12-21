@@ -2,11 +2,13 @@
 
 #include "mealkit/asset/MeshData.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
 // Parameters a surface shader declares in comment lines (docs/DECISIONS.md 2026-12-21), read in HLSL as input.params.<name>:
 //     //@param <float|float2|float3|float4|color> <name> <default ...> [range(min, max)]
+//     //@param <texture|data|normal> <name> [path under assets]     (color picture, linear values, normal map)
 // tools/blender-addon reads the same lines: keep the two parsers alike.
 namespace mealkit::render {
 
@@ -18,14 +20,23 @@ struct SurfaceParam {
     bool ranged = false;
     f32 min = 0.0f, max = 1.0f;
     f32 value[4] = {}; // default
+    bool texture = false;
+    asset::TextureUsage usage = asset::TextureUsage::Color;
+    std::string path; // default texture ("" = none)
 };
+
+// The texture's place in the pack: "<path>.<kind>.mktex" (the same PNG read two ways is two entries)
+std::string cookedTexturePath(const std::string& path, asset::TextureUsage usage);
+// The bindless index of a texture, ~0u when it can't be had
+using SurfaceTextureLoader = std::function<u32(const std::string& path, asset::TextureUsage usage)>;
 
 // false on a bad line, with error = "<file>(<line>): error: ..." like DXC's
 bool parseSurfaceParams(const std::string& source, const std::string& file, std::vector<SurfaceParam>& out, std::string& error);
 // struct SurfaceParams and mkSurfaceParams for MkRender's Surface.hlsli ("" without parameters)
 std::string surfaceParamsHlsl(const std::vector<SurfaceParam>& params);
 // The material block: defaults, then the authored values that name a parameter with the same count
-void packSurfaceParams(const std::vector<SurfaceParam>& params, const std::vector<asset::SurfaceValue>& values, f32 (&out)[16]);
+void packSurfaceParams(const std::vector<SurfaceParam>& params, const std::vector<asset::SurfaceValue>& values, f32 (&out)[16],
+                       const SurfaceTextureLoader& texture = {});
 
 // One compile error of a surface shader, for the editor's [Problems] list
 struct SurfaceProblem {

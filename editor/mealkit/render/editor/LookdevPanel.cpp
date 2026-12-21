@@ -174,6 +174,12 @@ void LookdevPanel::drawSurfaceParams(render::Renderer& renderer, u32 material) {
     std::string json;
     for (const render::SurfaceParam& p : *params) {
         asset::SurfaceValue v = renderer.materialSurfaceValue(material, p);
+        if (p.texture) { // picked in Blender: shown, not tried out
+            const std::string& path = v.path.empty() ? p.path : v.path;
+            propertyRow(p.name.c_str());
+            ImGui::TextUnformatted(path.empty() ? tr("none") : path.c_str());
+            continue;
+        }
         const f32 min = p.ranged ? p.min : 0.0f, max = p.ranged ? p.max : 0.0f; // 0, 0 = no limits
         const char* name = p.name.c_str();
         ImGui::PushID(name);
@@ -189,7 +195,7 @@ void LookdevPanel::drawSurfaceParams(render::Renderer& renderer, u32 material) {
         for (u32 i = 0; i < v.count; ++i) json += (i ? ", " : v.count > 1 ? "[" : "") + numbers("%.6g", v.value[i]);
         if (v.count > 1) json += "]";
     }
-    if (ImGui::Button(tr("Copy values"))) ImGui::SetClipboardText((json + "}").c_str());
+    if (!json.empty() && ImGui::Button(tr("Copy values"))) ImGui::SetClipboardText((json + "}").c_str());
     ImGui::SameLine();
     ImGui::TextDisabled("%s", tr("Preview only: paste them in Blender to keep them."));
 }

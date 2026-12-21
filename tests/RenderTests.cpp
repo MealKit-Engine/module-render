@@ -240,3 +240,18 @@ TEST_CASE(render, surface_counts) {
                                                           "; <label>:2\n  ret void\n}\n");
     TEST_CHECK(dxil.instructions == 2 && dxil.samples == 1);
 }
+
+TEST_CASE(render, surface_texture_params) {
+    std::vector<render::SurfaceParam> params;
+    std::string error;
+    TEST_CHECK(render::parseSurfaceParams("//@param texture foam textures/foam.png\n//@param normal bumps\n", "x.hlsl", params, error));
+    TEST_CHECK(params.size() == 2 && params[0].texture && params[0].path == "textures/foam.png" && params[1].usage == asset::TextureUsage::Normal);
+    TEST_CHECK(render::surfaceParamsHlsl(params).find("p.bumps = mkSurfaceTexture(v[0].y") != std::string::npos);
+    f32 block[16];
+    asset::SurfaceValue bumps;
+    bumps.name = "bumps";
+    bumps.path = "textures/b.png";
+    render::packSurfaceParams(params, {bumps}, block, [](const std::string& path, asset::TextureUsage) { return path == "textures/b.png" ? 7u : ~0u; });
+    TEST_CHECK(block[0] == 0.0f && block[1] == 8.0f); // a texture that can't be loaded reads as none
+    TEST_CHECK(!render::parseSurfaceParams("//@param texture a ../b.png", "x.hlsl", params, error));
+}

@@ -31,6 +31,10 @@ static_assert(static_cast<u8>(TextureUsage::Color) == static_cast<u8>(mkrender::
 // Encoded image (PNG/JPEG bytes in glTF) → read from the cache, or if missing decode, mipmap, compress, and write to cache. On failure, false and a reason
 bool loadCompressedTexture(const void* encoded, size_t bytes, TextureUsage usage, CompressedTexture& out, std::string& error);
 
+// The .mktex bytes of a compressed texture, and back (surface shader textures are packed this way)
+std::string compressedTextureBytes(const CompressedTexture& t);
+bool readCompressedTextureBytes(const std::string& bytes, CompressedTexture& out);
+
 // Cache folder: written to <project>/build/cache/textures; when reading, also cache/textures next to the exe (shipping)
 std::string textureCacheFolder();
 

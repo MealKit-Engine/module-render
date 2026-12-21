@@ -33,9 +33,17 @@ std::string parseLine(std::string text, SurfaceParam& p) {
     else if (type == "float2") p.count = 2;
     else if (type == "float3" || type == "color") p.count = 3;
     else if (type == "float4") p.count = 4;
-    else return "unknown type '" + type + "' (float, float2, float3, float4, color)";
+    else if (type == "texture" || type == "data" || type == "normal") {
+        p.texture = true;
+        p.usage = type == "texture" ? asset::TextureUsage::Color : type == "data" ? asset::TextureUsage::Linear : asset::TextureUsage::Normal;
+    } else
+        return "unknown type '" + type + "' (float, float2, float3, float4, color, texture, data, normal)";
     p.color = type == "color";
     if (!identifier(p.name)) return "'" + p.name + "' is not a name";
+    if (p.texture) {
+        if (in >> p.path && !asset::isAssetRelativePath(p.path)) return "'" + p.path + "' is not a path under assets";
+        return (in >> word) ? "only one path can follow a texture's name" : "";
+    }
     for (u32 i = 0; i < p.count; ++i)
         if (!(in >> word) || !number(word, p.value[i])) return "'" + p.name + "' needs " + std::to_string(p.count) + " default value(s)";
     if (in >> word) {
@@ -74,20 +82,42 @@ bool parseSurfaceParams(const std::string& source, const std::string& file, std:
     return true;
 }
 
+std::string cookedTexturePath(const std::string& path, asset::TextureUsage usage) {
+    const char* kind = usage == asset::TextureUsage::Color ? "color" : usage == asset::TextureUsage::Normal ? "normal" : "data";
+    return path + "." + kind + ".mktex";
+}
+
 std::string surfaceParamsHlsl(const std::vector<SurfaceParam>& params) {
     if (params.empty()) return "";
     std::string fields, loads;
     for (const SurfaceParam& p : params) {
+        const std::string slot = "v[" + std::to_string(p.offset / 4) + "]." + std::string("xyzw").substr(p.offset % 4, p.count);
+        if (p.texture) {
+            // Unset: white, or a flat normal
+            const char* fallback = p.usage == asset::TextureUsage::Normal ? "float4(0.5, 0.5, 1.0, 1.0)" : "float4(1.0, 1.0, 1.0, 1.0)";
+            fields += "    SurfaceTexture " + p.name + ";\n";
+            loads += "    p." + p.name + " = mkSurfaceTexture(" + slot + ", " + fallback + ");\n";
+            continue;
+        }
         fields += "    float" + (p.count > 1 ? std::to_string(p.count) : std::string()) + " " + p.name + ";\n";
-        loads += "    p." + p.name + " = v[" + std::to_string(p.offset / 4) + "]." + std::string("xyzw").substr(p.offset % 4, p.count) + ";\n";
+        loads += "    p." + p.name + " = " + slot + ";\n";
     }
     return "#define MK_SURFACE_PARAMS 1\nstruct SurfaceParams\n{\n" + fields + "};\nSurfaceParams mkSurfaceParams(float4 v[4])\n{\n    SurfaceParams p;\n" +
            loads + "    return p;\n}\n";
 }
 
-void packSurfaceParams(const std::vector<SurfaceParam>& params, const std::vector<asset::SurfaceValue>& values, f32 (&out)[16]) {
+void packSurfaceParams(const std::vector<SurfaceParam>& params, const std::vector<asset::SurfaceValue>& values, f32 (&out)[16],
+                       const SurfaceTextureLoader& texture) {
     std::fill(std::begin(out), std::end(out), 0.0f);
     for (const SurfaceParam& p : params) {
+        if (p.texture) {
+            const std::string* path = &p.path;
+            for (const asset::SurfaceValue& v : values)
+                if (v.name == p.name && !v.path.empty()) path = &v.path;
+            const u32 index = texture && !path->empty() ? texture(*path, p.usage) : ~0u;
+            if (index != ~0u) out[p.offset] = static_cast<f32>(index + 1); // exact in a float far past any texture count
+            continue;
+        }
         const f32* from = p.value;
         for (const asset::SurfaceValue& v : values)
             if (v.name == p.name && v.count == p.count) from = v.value;
