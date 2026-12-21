@@ -61,13 +61,33 @@ bool Renderer::init(const RendererDesc& desc) {
     return mkrender::Renderer::init(d);
 }
 
+namespace {
+// The compiled bytes as mkrender takes them
+struct SurfaceViews {
+    rhi::ShaderCode ps[ShaderReloader::kSurfaceVariants];
+    mkrender::SurfaceVertexCode vs;
+    const mkrender::SurfaceVertexCode* vertex = nullptr; // null without surfOffset
+    explicit SurfaceViews(const ShaderReloader::SurfaceBytes& code) {
+        const auto view = [](const std::string& b) { return rhi::ShaderCode{b.data(), b.size()}; };
+        for (u32 i = 0; i < ShaderReloader::kSurfaceVariants; ++i) ps[i] = view(code.ps[i]);
+        if (code.maxOffset <= 0.0f) return;
+        for (u32 skin = 0; skin < 2; ++skin) {
+            vs.main[skin] = view(code.vs[skin]);
+            vs.outline[skin] = view(code.vs[2 + skin]);
+            vs.velocity[skin] = view(code.vs[4 + skin]);
+        }
+        vs.maxOffset = code.maxOffset;
+        vertex = &vs;
+    }
+};
+} // namespace
+
 u32 Renderer::surfaceShader(const std::string& file) {
     static_assert(ShaderReloader::kSurfaceVariants == kLightingModelCount);
     if (const auto it = m_surfaces.find(file); it != m_surfaces.end()) return it->second;
     u32& id = m_surfaces[file];
     std::vector<SurfaceParam> params;
-    constexpr u32 kCount = ShaderReloader::kSurfaceVariants;
-    std::string code[kCount];
+    ShaderReloader::SurfaceBytes code;
     const bool source = m_shaderReload && m_shaderReload->enabled() && fileExists(file);
     if (source) {
         readSurfaceParams(file, params);
@@ -87,13 +107,14 @@ u32 Renderer::surfaceShader(const std::string& file) {
             return 0;
         }
     }
-    const rhi::ShaderCode ps[kCount] = {{code[0].data(), code[0].size()}, {code[1].data(), code[1].size()}, {code[2].data(), code[2].size()}};
-    id = createSurfaceShader(ps);
+    const SurfaceViews views(code);
+    id = createSurfaceShader(views.ps, views.vertex);
     if (id) m_surfaceParams[id] = std::move(params);
     if (id && source) {
         const u32 surface = id;
-        m_shaderReload->watchSurface(file, [this, surface, file](const rhi::ShaderCode (&next)[kCount]) {
-            if (!updateSurfaceShader(surface, next)) return false;
+        m_shaderReload->watchSurface(file, [this, surface, file](const ShaderReloader::SurfaceBytes& next) {
+            const SurfaceViews changed(next);
+            if (!updateSurfaceShader(surface, changed.ps, changed.vertex)) return false;
             // The declarations may have changed with the code: lay every material's values out again
             m_surfaceErrors.erase(file);
             m_surfaceBaseline.clear(); // the renderer's own shader may be what changed
@@ -118,7 +139,7 @@ std::vector<SurfaceStats> Renderer::surfaceStats() {
     constexpr u32 kCount = ShaderReloader::kSurfaceVariants;
     ShaderCounts counts[kCount];
     if (m_surfaceBaseline.empty()) {
-        std::string code[kCount];
+        ShaderReloader::SurfaceBytes code;
         const std::string stub = passthroughSurface();
         // Tried once: a failure leaves a baseline nothing is above, so the list doesn't recompile on every call
         const ShaderCounts none{~0u, ~0u};
@@ -132,7 +153,11 @@ std::vector<SurfaceStats> Renderer::surfaceStats() {
         SurfaceStats stats;
         stats.file = file;
         stats.broken = m_surfaceErrors.count(file) != 0;
-        stats.pipelines = 2 * 2 * kCount; // skinned x two sided x lighting model (mkrender createSurfaceShader)
+        f32 moves = 0.0f;
+        std::string source, error;
+        if (readTextFile(file, source)) parseSurfaceVertex(source, file, moves, error);
+        // skinned x two sided x lighting model; with surfOffset also outline, shadow, velocity x skinned and the SSR pass
+        stats.pipelines = 2 * 2 * kCount + (moves > 0.0f ? 7 : 0); // mkrender createSurfaceShader
         if (m_shaderReload->surfaceCounts(file, counts))
             for (u32 i = 0; i < kCount; ++i) {
                 stats.added.instructions = std::max(stats.added.instructions, over(counts[i].instructions, m_surfaceBaseline[i].instructions));

@@ -29,10 +29,17 @@ public:
              const char* defines = "");
     // Project surface shaders (<name>.surface.hlsl, MkRender shaders/Surface.hlsli): one pixel shader per lighting model
     static constexpr u32 kSurfaceVariants = 3; // = mkrender::kLightingModelCount
-    using SurfaceApply = std::function<bool(const rhi::ShaderCode (&ps)[kSurfaceVariants])>;
+    // With "//@vertex": main, outline and velocity vertex shaders, static then skinned (mkrender::SurfaceVertexCode)
+    static constexpr u32 kSurfaceVertexVariants = 6;
+    struct SurfaceBytes {
+        std::string ps[kSurfaceVariants];
+        std::string vs[kSurfaceVertexVariants]; // empty without surfOffset
+        f32 maxOffset = 0.0f;                   // 0 without surfOffset
+    };
+    using SurfaceApply = std::function<bool(const SurfaceBytes& code)>;
     using SurfaceFailed = std::function<void(const std::string& compilerOutput)>;
     // Compiles now (blocks). false = an error, already logged with DXC's file:line; log gets the compiler's output
-    bool compileSurface(const std::string& file, std::string (&out)[kSurfaceVariants], std::string* log = nullptr);
+    bool compileSurface(const std::string& file, SurfaceBytes& out, std::string* log = nullptr);
     // Recompiles in update() when the file changes; an error keeps the previous shader
     void watchSurface(const std::string& file, SurfaceApply apply, SurfaceFailed failed);
     // Counts per lighting model of the file's last successful compile. false = none yet
@@ -46,8 +53,8 @@ private:
     std::unique_ptr<Impl> m;
 };
 
-// The .mksurf container (render/SurfaceCook.h): [0] = DXIL, [1] = SPIR-V, with the file's //@param lines
-std::string writeCookedSurface(const std::string& params, const std::string (&code)[2][ShaderReloader::kSurfaceVariants]);
-bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params, std::string (&out)[ShaderReloader::kSurfaceVariants]);
+// The .mksurf container (render/SurfaceCook.h): [0] = DXIL, [1] = SPIR-V, with the file's //@param and //@vertex lines
+std::string writeCookedSurface(const std::string& params, const ShaderReloader::SurfaceBytes (&code)[2]);
+bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params, ShaderReloader::SurfaceBytes& out);
 
 } // namespace mealkit::render

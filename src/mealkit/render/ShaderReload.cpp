@@ -24,11 +24,12 @@
 namespace mealkit::render {
 
 namespace {
-constexpr u32 kSurfaceMagic = 0x3246534Du; // "MSF2"
+constexpr u32 kSurfaceMagic = 0x3346534Du; // "MSF3"
 } // namespace
 
-// Magic, then seven blobs (size, bytes): the //@param lines, DXIL per lighting model, then SPIR-V
-std::string writeCookedSurface(const std::string& params, const std::string (&code)[2][ShaderReloader::kSurfaceVariants]) {
+// Magic, then blobs (size, bytes): the declaration lines, then for DXIL and for SPIR-V a pixel shader per lighting model and
+// the vertex shaders (empty without surfOffset)
+std::string writeCookedSurface(const std::string& params, const ShaderReloader::SurfaceBytes (&code)[2]) {
     std::string out(reinterpret_cast<const char*>(&kSurfaceMagic), 4);
     const auto blob = [&out](const std::string& bytes) {
         const u32 size = static_cast<u32>(bytes.size());
@@ -36,8 +37,10 @@ std::string writeCookedSurface(const std::string& params, const std::string (&co
         out += bytes;
     };
     blob(params);
-    for (const auto& format : code)
-        for (const std::string& bytes : format) blob(bytes);
+    for (const ShaderReloader::SurfaceBytes& format : code) {
+        for (const std::string& bytes : format.ps) blob(bytes);
+        for (const std::string& bytes : format.vs) blob(bytes);
+    }
     return out;
 }
 
@@ -49,27 +52,31 @@ std::string surfaceIncludeDirectory() {
 #endif
 }
 
-bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params, std::string (&out)[ShaderReloader::kSurfaceVariants]) {
+bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params, ShaderReloader::SurfaceBytes& out) {
     size_t at = 4;
     u32 magic = 0;
     if (bytes.size() < 4 || (std::memcpy(&magic, bytes.data(), 4), magic != kSurfaceMagic)) return false;
-    u32 length = 0;
-    if (at + 4 > bytes.size()) return false;
-    std::memcpy(&length, bytes.data() + at, 4);
-    at += 4;
-    if (length > bytes.size() - at) return false;
-    params.assign(bytes, at, length);
-    at += length;
-    for (u32 i = 0; i < 2 * ShaderReloader::kSurfaceVariants; ++i) {
+    const auto blob = [&bytes, &at](std::string& into) {
         u32 size = 0;
         if (at + 4 > bytes.size()) return false;
         std::memcpy(&size, bytes.data() + at, 4);
         at += 4;
-        if (!size || size > bytes.size() - at) return false;
-        if ((i >= ShaderReloader::kSurfaceVariants) == spirv) out[i % ShaderReloader::kSurfaceVariants].assign(bytes, at, size);
+        if (size > bytes.size() - at) return false;
+        into.assign(bytes, at, size);
         at += size;
+        return true;
+    };
+    ShaderReloader::SurfaceBytes code[2];
+    if (!blob(params)) return false;
+    for (ShaderReloader::SurfaceBytes& format : code) {
+        for (std::string& into : format.ps)
+            if (!blob(into) || into.empty()) return false;
+        for (std::string& into : format.vs)
+            if (!blob(into)) return false;
     }
-    return true;
+    out = std::move(code[spirv ? 1 : 0]);
+    std::string error;
+    return parseSurfaceVertex(params, "cooked surface", out.maxOffset, error) && (out.maxOffset > 0.0f) == !out.vs[0].empty();
 }
 
 #if MEALKIT_SHADER_HOT_RELOAD
@@ -80,26 +87,32 @@ const char* const kProfiles[2] = {"vs_6_6", "ps_6_6"}; // same as mkrender_shade
 } // namespace
 
 namespace {
-// Forward.hlsl PSMain per lighting model with the file's surf()
+// Forward.hlsl PSMain per lighting model with the file's surf(), and with "//@vertex" its vertex entry points with surfOffset
 bool compileVariants(const std::string& dxc, const std::string& sourceDir, const std::string& outDir, const std::string& file,
-                     const std::string& flags, std::string (&out)[ShaderReloader::kSurfaceVariants], std::string* log = nullptr,
-                     ShaderCounts* counts = nullptr) {
+                     const std::string& flags, ShaderReloader::SurfaceBytes& out, std::string* log = nullptr, ShaderCounts* counts = nullptr) {
     // The wrapper only includes, so DXC reports errors at the surface file's own lines (mkrender_surface_shader in MkRender's CMakeLists.txt)
     const std::string wrapper = outDir + "/surface.wrapper.hlsl", binary = outDir + "/surface.bin", listing = outDir + "/surface.txt";
     std::string source, error;
     std::vector<SurfaceParam> params;
-    if (!readTextFile(file, source) || !parseSurfaceParams(source, file, params, error)) {
+    out = {};
+    if (!readTextFile(file, source) || !parseSurfaceParams(source, file, params, error) ||
+        !parseSurfaceVertex(source, file, out.maxOffset, error)) {
         if (error.empty()) error = "error: cannot read the file";
         if (log) *log = error;
         MEALKIT_ERROR("Surface shader %s failed to compile\n%s", file.c_str(), error.c_str());
         return false;
     }
-    if (!writeTextFile(wrapper, "#include \"SurfaceTexture.hlsli\"\n" + surfaceParamsHlsl(params) + "#include \"Surface.hlsli\"\n#include \"" + file + "\"\n#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n")) return false;
-    const std::string entry = flags.find("-spirv") != std::string::npos ? " -fspv-entrypoint-name=PSMain" : "";
-    for (u32 i = 0; i < ShaderReloader::kSurfaceVariants; ++i) {
-        const std::string line = "\"" + dxc + "\" -nologo -T " + kProfiles[1] + " -E PSMain " + flags + entry + " -D LIGHTING_MODEL=" +
-                                 std::to_string(i) + " -I \"" + sourceDir + "\" -Fo \"" + binary + "\"" +
-                                 (counts ? " -Fc \"" + listing + "\"" : std::string()) + " \"" + wrapper + "\"";
+    const std::string vertex = out.maxOffset > 0.0f ? "#define MK_SURFACE_VERTEX " + std::to_string(out.maxOffset) + "\n" : std::string();
+    if (!writeTextFile(wrapper, "#include \"SurfaceTexture.hlsli\"\n" + surfaceParamsHlsl(params) + "#include \"Surface.hlsli\"\n#include \"" +
+                                    file + "\"\n#define MK_SURFACE 1\n" + vertex + "#include \"Forward.hlsl\"\n"))
+        return false;
+    // SPIR-V renames every entry point to VSMain/PSMain, which the Vulkan backend builds pipelines with
+    const bool spirv = flags.find("-spirv") != std::string::npos;
+    const auto compile = [&](const char* profile, const char* entry, const char* renamed, const std::string& define,
+                             const std::string& list, std::string& into) {
+        const std::string line = "\"" + dxc + "\" -nologo -T " + profile + " -E " + entry + " " + flags +
+                                 (spirv ? std::string(" -fspv-entrypoint-name=") + renamed : std::string()) + define + " -I \"" + sourceDir +
+                                 "\" -Fo \"" + binary + "\"" + (list.empty() ? std::string() : " -Fc \"" + list + "\"") + " \"" + wrapper + "\"";
         ChildProcess process;
         std::string output;
         if (!process.start(line, sourceDir)) {
@@ -112,10 +125,17 @@ bool compileVariants(const std::string& dxc, const std::string& sourceDir, const
             MEALKIT_ERROR("Surface shader %s failed to compile\n%s", file.c_str(), output.c_str());
             return false;
         }
-        if (!readTextFile(binary, out[i])) return false;
+        return readTextFile(binary, into);
+    };
+    for (u32 i = 0; i < ShaderReloader::kSurfaceVariants; ++i) {
+        if (!compile(kProfiles[1], "PSMain", "PSMain", " -D LIGHTING_MODEL=" + std::to_string(i), counts ? listing : std::string(), out.ps[i]))
+            return false;
         std::string text;
         if (counts && readTextFile(listing, text)) counts[i] = countShader(text);
     }
+    const char* const entries[3] = {"VSMain", "VSOutline", "VSVelocity"}; // the order of mkrender::SurfaceVertexCode
+    for (u32 i = 0; out.maxOffset > 0.0f && i < ShaderReloader::kSurfaceVertexVariants; ++i)
+        if (!compile(kProfiles[0], entries[i / 2], "VSMain", i % 2 ? " -D SKINNED=1" : "", {}, out.vs[i])) return false;
     return true;
 }
 } // namespace
@@ -130,7 +150,7 @@ bool cookSurfaceShader(const std::string& file, std::string& out, std::string& e
     const char* const flags[2] = {"-O3 -Qstrip_debug -Qstrip_reflect",
                                   "-O3 -spirv -fspv-target-env=vulkan1.1 -fspv-extension=SPV_EXT_descriptor_indexing "
                                   "-fspv-extension=SPV_EXT_demote_to_helper_invocation"};
-    std::string code[2][ShaderReloader::kSurfaceVariants];
+    ShaderReloader::SurfaceBytes code[2];
     for (u32 f = 0; f < 2; ++f)
         if (!compileVariants(dxc, sourceDir, outDir, file, flags[f], code[f])) {
             error = "does not compile (see the log)";
@@ -140,7 +160,7 @@ bool cookSurfaceShader(const std::string& file, std::string& out, std::string& e
     readTextFile(file, source);
     std::istringstream lines(source);
     for (std::string line; std::getline(lines, line);)
-        if (const size_t at = line.find_first_not_of(" \t"); at != std::string::npos && line.compare(at, 8, "//@param") == 0)
+        if (const size_t at = line.find_first_not_of(" \t"); at != std::string::npos && (line.compare(at, 8, "//@param") == 0 || line.compare(at, 9, "//@vertex") == 0))
             declarations += line + "\n";
     out = writeCookedSurface(declarations, code);
     return true;
@@ -238,7 +258,7 @@ void ShaderReloader::add(const char* file, Apply apply, const char* vsEntry, con
     m->programs.push_back(std::move(p));
 }
 
-bool ShaderReloader::compileSurface(const std::string& file, std::string (&out)[kSurfaceVariants], std::string* log) {
+bool ShaderReloader::compileSurface(const std::string& file, SurfaceBytes& out, std::string* log) {
     std::array<ShaderCounts, kSurfaceVariants> counts{};
     if (!m->enabled || !compileVariants(m->dxc, m->sourceDir, m->outDir, file, MEALKIT_SHADER_HOT_FLAGS, out, log, counts.data())) return false;
     m->counts[file] = counts;
@@ -295,14 +315,13 @@ void ShaderReloader::update() {
         const unsigned long long t = fileWriteTime(s.file);
         if (t == s.time && !allSurfaces) continue;
         s.time = t;
-        std::string code[kSurfaceVariants];
+        SurfaceBytes code;
         std::string log;
         if (!compileSurface(s.file, code, &log)) {
             s.failed(log);
             continue;
         }
-        const rhi::ShaderCode ps[kSurfaceVariants] = {{code[0].data(), code[0].size()}, {code[1].data(), code[1].size()}, {code[2].data(), code[2].size()}};
-        if (s.apply(ps)) MEALKIT_INFO("Shader reloaded: %s", s.file.c_str());
+        if (s.apply(code)) MEALKIT_INFO("Shader reloaded: %s", s.file.c_str());
     }
     for (size_t i = 0; i < m->programs.size(); ++i) {
         const unsigned long long t = fileWriteTime(m->source(m->programs[i].file));
@@ -318,7 +337,7 @@ ShaderReloader::ShaderReloader() = default;
 ShaderReloader::~ShaderReloader() = default;
 bool ShaderReloader::enabled() const { return false; }
 void ShaderReloader::add(const char*, Apply, const char*, const char*, const char*) {}
-bool ShaderReloader::compileSurface(const std::string&, std::string (&)[kSurfaceVariants], std::string*) { return false; }
+bool ShaderReloader::compileSurface(const std::string&, SurfaceBytes&, std::string*) { return false; }
 void ShaderReloader::watchSurface(const std::string&, SurfaceApply, SurfaceFailed) {}
 bool ShaderReloader::surfaceCounts(const std::string&, ShaderCounts (&)[kSurfaceVariants]) const { return false; }
 bool cookSurfaceShader(const std::string&, std::string&, std::string& error) {

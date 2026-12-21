@@ -221,6 +221,15 @@ TEST_CASE(render, surface_params) {
         TEST_CHECK(!render::parseSurfaceParams(bad, "x.hlsl", params, error));
 }
 
+TEST_CASE(render, surface_vertex) {
+    f32 most = -1.0f;
+    std::string error;
+    TEST_CHECK(render::parseSurfaceVertex("//@param float a 1\nSurface surf();\n", "x.hlsl", most, error) && most == 0.0f);
+    TEST_CHECK(render::parseSurfaceVertex("  //@vertex 0.5\r\n", "x.hlsl", most, error) && most == 0.5f);
+    for (const char* bad : {"//@vertex", "//@vertex 0", "//@vertex -1", "//@vertex 1 2", "//@vertex far", "//@vertex 1\n//@vertex 1"})
+        TEST_CHECK(!render::parseSurfaceVertex(bad, "x.hlsl", most, error));
+}
+
 TEST_CASE(render, surface_problems) {
     const auto found = render::surfaceProblemsFrom("/p/assets/shaders/a.surface.hlsl",
                                                    "In file included from /tmp/surface.wrapper.hlsl:3:\n"

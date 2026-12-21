@@ -32,6 +32,9 @@ using SurfaceTextureLoader = std::function<u32(const std::string& path, asset::T
 
 // false on a bad line, with error = "<file>(<line>): error: ..." like DXC's
 bool parseSurfaceParams(const std::string& source, const std::string& file, std::vector<SurfaceParam>& out, std::string& error);
+// The file's "//@vertex <max meters>" line, which says it has surfOffset (MkRender shaders/Surface.hlsli): maxOffset = 0
+// without one. false on a bad line, with error as above
+bool parseSurfaceVertex(const std::string& source, const std::string& file, f32& maxOffset, std::string& error);
 // struct SurfaceParams and mkSurfaceParams for MkRender's Surface.hlsli ("" without parameters)
 std::string surfaceParamsHlsl(const std::vector<SurfaceParam>& params);
 // The preamble a code editor puts before every HLSL file of the project: what the engine puts before a surface shader.

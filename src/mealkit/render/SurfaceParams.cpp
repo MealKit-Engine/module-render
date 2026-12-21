@@ -82,6 +82,28 @@ bool parseSurfaceParams(const std::string& source, const std::string& file, std:
     return true;
 }
 
+bool parseSurfaceVertex(const std::string& source, const std::string& file, f32& maxOffset, std::string& error) {
+    maxOffset = 0.0f;
+    std::istringstream lines(source);
+    std::string line;
+    bool seen = false;
+    for (u32 n = 1; std::getline(lines, line); ++n) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t at = line.find_first_not_of(" \t");
+        if (at == std::string::npos || line.compare(at, 9, "//@vertex") != 0) continue;
+        std::istringstream in(line.substr(at + 9));
+        std::string word, extra;
+        if (seen || !(in >> word) || !number(word, maxOffset) || !(maxOffset > 0.0f && maxOffset <= 100.0f) || (in >> extra)) {
+            error = file + "(" + std::to_string(n) + "): error: " +
+                    (seen ? "//@vertex is written twice" : "expected: //@vertex <max meters> (above 0, 100 at most)");
+            maxOffset = 0.0f;
+            return false;
+        }
+        seen = true;
+    }
+    return true;
+}
+
 std::string cookedTexturePath(const std::string& path, asset::TextureUsage usage) {
     const char* kind = usage == asset::TextureUsage::Color ? "color" : usage == asset::TextureUsage::Normal ? "normal" : "data";
     return path + "." + kind + ".mktex";
