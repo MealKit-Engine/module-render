@@ -27,4 +27,16 @@ std::string surfaceParamsHlsl(const std::vector<SurfaceParam>& params);
 // The material block: defaults, then the authored values that name a parameter with the same count
 void packSurfaceParams(const std::vector<SurfaceParam>& params, const std::vector<asset::SurfaceValue>& values, f32 (&out)[16]);
 
+// One compile error of a surface shader, for the editor's [Problems] list
+struct SurfaceProblem {
+    std::string file;
+    int line = 1;
+    std::string message;
+};
+
+// The errors in a compiler's output ("path:line:col: error: ...", or "path(line): error: ..." from the parameter lines) that are
+// in the surface file. An error elsewhere (surf missing, a wrong return type) is reported at the file's first line, so there is
+// always at least one
+std::vector<SurfaceProblem> surfaceProblemsFrom(const std::string& file, const std::string& output);
+
 } // namespace mealkit::render

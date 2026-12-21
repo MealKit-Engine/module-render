@@ -71,13 +71,15 @@ const char* const kProfiles[2] = {"vs_6_6", "ps_6_6"}; // same as mkrender_shade
 namespace {
 // Forward.hlsl PSMain per lighting model with the file's surf()
 bool compileVariants(const std::string& dxc, const std::string& sourceDir, const std::string& outDir, const std::string& file,
-                     const std::string& flags, std::string (&out)[ShaderReloader::kSurfaceVariants]) {
+                     const std::string& flags, std::string (&out)[ShaderReloader::kSurfaceVariants], std::string* log = nullptr) {
     // The wrapper only includes, so DXC reports errors at the surface file's own lines (mkrender_surface_shader in MkRender's CMakeLists.txt)
     const std::string wrapper = outDir + "/surface.wrapper.hlsl", binary = outDir + "/surface.bin";
     std::string source, error;
     std::vector<SurfaceParam> params;
     if (!readTextFile(file, source) || !parseSurfaceParams(source, file, params, error)) {
-        MEALKIT_ERROR("Surface shader %s failed to compile\n%s", file.c_str(), error.empty() ? "cannot read the file" : error.c_str());
+        if (error.empty()) error = "error: cannot read the file";
+        if (log) *log = error;
+        MEALKIT_ERROR("Surface shader %s failed to compile\n%s", file.c_str(), error.c_str());
         return false;
     }
     if (!writeTextFile(wrapper, surfaceParamsHlsl(params) + "#include \"Surface.hlsli\"\n#include \"" + file + "\"\n#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n")) return false;
@@ -93,6 +95,7 @@ bool compileVariants(const std::string& dxc, const std::string& sourceDir, const
         }
         while (process.poll(output)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         if (process.exitCode() != 0) {
+            if (log) *log = output;
             MEALKIT_ERROR("Surface shader %s failed to compile\n%s", file.c_str(), output.c_str());
             return false;
         }
@@ -139,6 +142,7 @@ struct ShaderReloader::Impl {
     struct SurfaceFile {
         std::string file;
         SurfaceApply apply;
+        SurfaceFailed failed;
         unsigned long long time = 0;
     };
     std::vector<SurfaceFile> surfaces;
@@ -218,14 +222,14 @@ void ShaderReloader::add(const char* file, Apply apply, const char* vsEntry, con
     m->programs.push_back(std::move(p));
 }
 
-bool ShaderReloader::compileSurface(const std::string& file, std::string (&out)[kSurfaceVariants]) {
-    return m->enabled && compileVariants(m->dxc, m->sourceDir, m->outDir, file, MEALKIT_SHADER_HOT_FLAGS, out);
+bool ShaderReloader::compileSurface(const std::string& file, std::string (&out)[kSurfaceVariants], std::string* log) {
+    return m->enabled && compileVariants(m->dxc, m->sourceDir, m->outDir, file, MEALKIT_SHADER_HOT_FLAGS, out, log);
 }
 
-void ShaderReloader::watchSurface(const std::string& file, SurfaceApply apply) {
+void ShaderReloader::watchSurface(const std::string& file, SurfaceApply apply, SurfaceFailed failed) {
     if (!m->enabled) return;
     m->surfaceIncludeTime = fileWriteTime(m->source("Surface.hlsli"));
-    m->surfaces.push_back({file, std::move(apply), fileWriteTime(file)});
+    m->surfaces.push_back({file, std::move(apply), std::move(failed), fileWriteTime(file)});
 }
 
 void ShaderReloader::update() {
@@ -266,7 +270,11 @@ void ShaderReloader::update() {
         if (t == s.time && !allSurfaces) continue;
         s.time = t;
         std::string code[kSurfaceVariants];
-        if (!compileSurface(s.file, code)) continue;
+        std::string log;
+        if (!compileSurface(s.file, code, &log)) {
+            s.failed(log);
+            continue;
+        }
         const rhi::ShaderCode ps[kSurfaceVariants] = {{code[0].data(), code[0].size()}, {code[1].data(), code[1].size()}, {code[2].data(), code[2].size()}};
         if (s.apply(ps)) MEALKIT_INFO("Shader reloaded: %s", s.file.c_str());
     }
@@ -284,8 +292,8 @@ ShaderReloader::ShaderReloader() = default;
 ShaderReloader::~ShaderReloader() = default;
 bool ShaderReloader::enabled() const { return false; }
 void ShaderReloader::add(const char*, Apply, const char*, const char*, const char*) {}
-bool ShaderReloader::compileSurface(const std::string&, std::string (&)[kSurfaceVariants]) { return false; }
-void ShaderReloader::watchSurface(const std::string&, SurfaceApply) {}
+bool ShaderReloader::compileSurface(const std::string&, std::string (&)[kSurfaceVariants], std::string*) { return false; }
+void ShaderReloader::watchSurface(const std::string&, SurfaceApply, SurfaceFailed) {}
 bool cookSurfaceShader(const std::string&, std::string&, std::string& error) {
     error = "this build can't compile shaders";
     return false;

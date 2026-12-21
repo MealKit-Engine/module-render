@@ -95,4 +95,29 @@ void packSurfaceParams(const std::vector<SurfaceParam>& params, const std::vecto
     }
 }
 
+std::vector<SurfaceProblem> surfaceProblemsFrom(const std::string& file, const std::string& output) {
+    // DXC may write either slash
+    const auto slashes = [](std::string s) {
+        std::replace(s.begin(), s.end(), '\\', '/');
+        return s;
+    };
+    const std::string path = slashes(file);
+    std::vector<SurfaceProblem> out;
+    std::string elsewhere;
+    std::istringstream lines(output);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t error = line.find("error: ");
+        if (error == std::string::npos) continue;
+        const std::string message = line.substr(error + 7);
+        const size_t at = slashes(line).find(path);
+        const size_t number = at == std::string::npos ? std::string::npos : at + path.size();
+        if (number < error && (line[number] == ':' || line[number] == '('))
+            out.push_back({file, std::max(std::atoi(line.c_str() + number + 1), 1), message});
+        else if (elsewhere.empty()) elsewhere = message;
+    }
+    if (out.empty()) out.push_back({file, 1, elsewhere.empty() ? std::string("does not compile (see the log)") : elsewhere});
+    return out;
+}
+
 } // namespace mealkit::render
