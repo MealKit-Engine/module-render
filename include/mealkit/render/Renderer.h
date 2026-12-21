@@ -17,6 +17,8 @@ struct Image; // platform/Image.h
 // Engine glue for mkrender (MkRender, third_party/mkrender): the renderer itself is the engine-free library, fed with the engine's own
 // math/mesh/image types (render/MkRenderConfig.h). mealkit::render names it for engine and game code (render::InstanceData, FrameParams ...)
 // and adds what needs the engine: the job system for culling, GPU capture tools, shader hot reload and PNG screenshots.
+#include "mealkit/render/SurfaceParams.h"
+
 namespace mealkit::render {
 
 using namespace ::mkrender;
@@ -54,11 +56,29 @@ public:
     // The id of a project surface shader file for setMaterialSurface, compiled on first use and reloaded when it changes. A file
     // with errors draws as the plain material until fixed. 0 where shader hot reload is off (shipping builds: not cooked yet)
     u32 surfaceShader(const std::string& file);
+    // Draws the material with that file, its parameters set from the material's values (the file's defaults for the rest)
+    void setMaterialSurfaceFile(u32 material, const std::string& file, const std::vector<asset::SurfaceValue>& values);
+    // For [Look Dev]: the parameters of a material's surface shader (nullptr = it has none), its file, and a value to read or
+    // preview. Previewed values last until the model is loaded again
+    const std::vector<SurfaceParam>* materialSurfaceParams(u32 material) const;
+    std::string materialSurfaceFile(u32 material) const;
+    asset::SurfaceValue materialSurfaceValue(u32 material, const SurfaceParam& param) const;
+    void setMaterialSurfaceValue(u32 material, const asset::SurfaceValue& value);
     // mkrender::Renderer::endFrame, then hands a finished captureTarget to its Image
     void endFrame();
 
 private:
+    struct SurfaceMaterial {
+        u32 surface = 0;
+        std::string file;
+        std::vector<asset::SurfaceValue> values;
+    };
+    static void readSurfaceParams(const std::string& file, std::vector<SurfaceParam>& out);
+    void applySurfaceValues(u32 material, const SurfaceMaterial& state);
+
     std::unique_ptr<ShaderReloader> m_shaderReload;
+    std::unordered_map<u32, std::vector<SurfaceParam>> m_surfaceParams; // by mkrender surface id
+    std::unordered_map<u32, SurfaceMaterial> m_surfaceMaterials;        // by material
     std::unordered_map<std::string, u32> m_surfaces; // file -> mkrender surface id
     std::string m_capturePath;
     mkrender::Image m_targetCapture;

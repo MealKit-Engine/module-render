@@ -1,0 +1,98 @@
+#include "mealkit/render/SurfaceParams.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <sstream>
+
+namespace mealkit::render {
+
+namespace {
+constexpr u32 kFloats = 16; // = mkrender::kSurfaceParamFloats
+constexpr const char* kMarker = "//@param";
+
+bool identifier(const std::string& s) {
+    return !s.empty() && !std::isdigit(static_cast<unsigned char>(s[0])) &&
+           std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+}
+
+bool number(const std::string& s, f32& out) {
+    char* end = nullptr;
+    out = std::strtof(s.c_str(), &end);
+    return !s.empty() && *end == '\0';
+}
+
+// One declaration after the marker; returns what is wrong with it, or ""
+std::string parseLine(std::string text, SurfaceParam& p) {
+    for (char& c : text)
+        if (c == ',' || c == '(' || c == ')') c = ' ';
+    std::istringstream in(text);
+    std::string type, word;
+    if (!(in >> type >> p.name)) return "expected: //@param <type> <name> <default>";
+    if (type == "float") p.count = 1;
+    else if (type == "float2") p.count = 2;
+    else if (type == "float3" || type == "color") p.count = 3;
+    else if (type == "float4") p.count = 4;
+    else return "unknown type '" + type + "' (float, float2, float3, float4, color)";
+    p.color = type == "color";
+    if (!identifier(p.name)) return "'" + p.name + "' is not a name";
+    for (u32 i = 0; i < p.count; ++i)
+        if (!(in >> word) || !number(word, p.value[i])) return "'" + p.name + "' needs " + std::to_string(p.count) + " default value(s)";
+    if (in >> word) {
+        std::string lo, hi;
+        if (word != "range" || !(in >> lo >> hi) || !number(lo, p.min) || !number(hi, p.max) || p.min > p.max || (in >> word))
+            return "after the default only range(min, max) can follow";
+        p.ranged = true;
+    }
+    return "";
+}
+} // namespace
+
+bool parseSurfaceParams(const std::string& source, const std::string& file, std::vector<SurfaceParam>& out, std::string& error) {
+    out.clear();
+    std::istringstream lines(source);
+    std::string line;
+    u32 offset = 0;
+    for (u32 n = 1; std::getline(lines, line); ++n) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t at = line.find_first_not_of(" \t");
+        if (at == std::string::npos || line.compare(at, 8, kMarker) != 0) continue;
+        SurfaceParam p;
+        std::string problem = parseLine(line.substr(at + 8), p);
+        for (const SurfaceParam& other : out)
+            if (problem.empty() && other.name == p.name) problem = "'" + p.name + "' is declared twice";
+        if (offset % 4 + p.count > 4) offset += 4 - offset % 4;
+        if (problem.empty() && offset + p.count > kFloats) problem = "too many parameters (16 floats at most)";
+        if (!problem.empty()) {
+            error = file + "(" + std::to_string(n) + "): error: " + problem;
+            return false;
+        }
+        p.offset = offset;
+        offset += p.count;
+        out.push_back(std::move(p));
+    }
+    return true;
+}
+
+std::string surfaceParamsHlsl(const std::vector<SurfaceParam>& params) {
+    if (params.empty()) return "";
+    std::string fields, loads;
+    for (const SurfaceParam& p : params) {
+        fields += "    float" + (p.count > 1 ? std::to_string(p.count) : std::string()) + " " + p.name + ";\n";
+        loads += "    p." + p.name + " = v[" + std::to_string(p.offset / 4) + "]." + std::string("xyzw").substr(p.offset % 4, p.count) + ";\n";
+    }
+    return "#define MK_SURFACE_PARAMS 1\nstruct SurfaceParams\n{\n" + fields + "};\nSurfaceParams mkSurfaceParams(float4 v[4])\n{\n    SurfaceParams p;\n" +
+           loads + "    return p;\n}\n";
+}
+
+void packSurfaceParams(const std::vector<SurfaceParam>& params, const std::vector<asset::SurfaceValue>& values, f32 (&out)[16]) {
+    std::fill(std::begin(out), std::end(out), 0.0f);
+    for (const SurfaceParam& p : params) {
+        const f32* from = p.value;
+        for (const asset::SurfaceValue& v : values)
+            if (v.name == p.name && v.count == p.count) from = v.value;
+        std::copy(from, from + p.count, out + p.offset);
+    }
+}
+
+} // namespace mealkit::render

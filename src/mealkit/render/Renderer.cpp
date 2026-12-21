@@ -6,6 +6,8 @@
 #include "mealkit/platform/Paths.h"
 #include "mealkit/render/ShaderReload.h"
 #include "mealkit/render/SurfaceCook.h"
+
+#include <algorithm>
 #include "mealkit/rhi/GpuCapture.h"
 
 namespace mealkit::render {
@@ -62,10 +64,12 @@ u32 Renderer::surfaceShader(const std::string& file) {
     static_assert(ShaderReloader::kSurfaceVariants == kLightingModelCount);
     if (const auto it = m_surfaces.find(file); it != m_surfaces.end()) return it->second;
     u32& id = m_surfaces[file];
+    std::vector<SurfaceParam> params;
     constexpr u32 kCount = ShaderReloader::kSurfaceVariants;
     std::string code[kCount];
     const bool source = m_shaderReload && m_shaderReload->enabled() && fileExists(file);
     if (source) {
+        readSurfaceParams(file, params);
         if (!m_shaderReload->compileSurface(file, code)) {
             // A stand-in that changes nothing, so the fixed file takes its place through the reload
             const std::string stub = std::string(userDataDirectory()) + "/MealKit/passthrough.surface.hlsl";
@@ -75,23 +79,84 @@ u32 Renderer::surfaceShader(const std::string& file) {
         }
     } else {
         const std::string backend = mkrhi::backendName();
-        std::string bytes;
-        if (backend == "webgpu" || !readTextFile(file + kCookedSurfaceSuffix, bytes) || !readCookedSurface(bytes, backend == "vulkan", code)) {
+        std::string bytes, declarations, error;
+        if (backend == "webgpu" || !readTextFile(file + kCookedSurfaceSuffix, bytes) ||
+            !readCookedSurface(bytes, backend == "vulkan", declarations, code) || !parseSurfaceParams(declarations, file, params, error)) {
             MEALKIT_WARN("Surface shader %s: not cooked for this build, the material draws without it", file.c_str());
             return 0;
         }
     }
     const rhi::ShaderCode ps[kCount] = {{code[0].data(), code[0].size()}, {code[1].data(), code[1].size()}, {code[2].data(), code[2].size()}};
     id = createSurfaceShader(ps);
+    if (id) m_surfaceParams[id] = std::move(params);
     if (id && source) {
         const u32 surface = id;
-        m_shaderReload->watchSurface(file, [this, surface](const rhi::ShaderCode (&next)[kCount]) { return updateSurfaceShader(surface, next); });
+        m_shaderReload->watchSurface(file, [this, surface, file](const rhi::ShaderCode (&next)[kCount]) {
+            if (!updateSurfaceShader(surface, next)) return false;
+            // The declarations may have changed with the code: lay every material's values out again
+            readSurfaceParams(file, m_surfaceParams[surface]);
+            for (auto& [material, state] : m_surfaceMaterials)
+                if (state.surface == surface) applySurfaceValues(material, state);
+            return true;
+        });
     }
     return id;
 }
 
+void Renderer::readSurfaceParams(const std::string& file, std::vector<SurfaceParam>& out) {
+    std::string source, error;
+    if (!readTextFile(file, source) || !parseSurfaceParams(source, file, out, error)) out.clear(); // the compile reports it
+}
+
+void Renderer::applySurfaceValues(u32 material, const SurfaceMaterial& state) {
+    f32 block[kSurfaceParamFloats];
+    packSurfaceParams(m_surfaceParams[state.surface], state.values, block);
+    setMaterialSurfaceParams(material, block);
+}
+
+void Renderer::setMaterialSurfaceFile(u32 material, const std::string& file, const std::vector<asset::SurfaceValue>& values) {
+    const u32 surface = surfaceShader(file);
+    setMaterialSurface(material, surface);
+    if (!surface) return;
+    SurfaceMaterial& state = m_surfaceMaterials[material];
+    state = {surface, file, values};
+    applySurfaceValues(material, state);
+}
+
+const std::vector<SurfaceParam>* Renderer::materialSurfaceParams(u32 material) const {
+    const auto it = m_surfaceMaterials.find(material);
+    if (it == m_surfaceMaterials.end()) return nullptr;
+    const auto params = m_surfaceParams.find(it->second.surface);
+    return params == m_surfaceParams.end() ? nullptr : &params->second;
+}
+
+std::string Renderer::materialSurfaceFile(u32 material) const {
+    const auto it = m_surfaceMaterials.find(material);
+    return it == m_surfaceMaterials.end() ? std::string() : it->second.file;
+}
+
+asset::SurfaceValue Renderer::materialSurfaceValue(u32 material, const SurfaceParam& param) const {
+    asset::SurfaceValue out{param.name, param.count, {param.value[0], param.value[1], param.value[2], param.value[3]}};
+    if (const auto it = m_surfaceMaterials.find(material); it != m_surfaceMaterials.end())
+        for (const asset::SurfaceValue& v : it->second.values)
+            if (v.name == param.name && v.count == param.count) out = v;
+    return out;
+}
+
+void Renderer::setMaterialSurfaceValue(u32 material, const asset::SurfaceValue& value) {
+    const auto it = m_surfaceMaterials.find(material);
+    if (it == m_surfaceMaterials.end()) return;
+    std::vector<asset::SurfaceValue>& values = it->second.values;
+    const auto same = std::find_if(values.begin(), values.end(), [&value](const asset::SurfaceValue& v) { return v.name == value.name; });
+    if (same == values.end()) values.push_back(value);
+    else *same = value;
+    applySurfaceValues(material, it->second);
+}
+
 void Renderer::shutdown() {
     m_surfaces.clear();
+    m_surfaceParams.clear();
+    m_surfaceMaterials.clear();
     mkrender::Renderer::shutdown();
     m_shaderReload.reset();
     if (m_jobs) {

@@ -42,8 +42,8 @@ private:
     std::unique_ptr<Impl> m;
 };
 
-// The .mksurf container (render/SurfaceCook.h): [0] = DXIL, [1] = SPIR-V
-std::string writeCookedSurface(const std::string (&code)[2][ShaderReloader::kSurfaceVariants]);
-bool readCookedSurface(const std::string& bytes, bool spirv, std::string (&out)[ShaderReloader::kSurfaceVariants]);
+// The .mksurf container (render/SurfaceCook.h): [0] = DXIL, [1] = SPIR-V, with the file's //@param lines
+std::string writeCookedSurface(const std::string& params, const std::string (&code)[2][ShaderReloader::kSurfaceVariants]);
+bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params, std::string (&out)[ShaderReloader::kSurfaceVariants]);
 
 } // namespace mealkit::render

@@ -10,6 +10,7 @@
 #include "mealkit/core/Log.h"
 #include "mealkit/core/Memory.h"
 #include "mealkit/core/Random.h"
+#include "mealkit/render/SurfaceParams.h"
 #if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
 #include "mealkit/platform/ProcessPool.h"
 #include <chrono>
@@ -198,3 +199,23 @@ TEST_CASE(render, frustum_culling) {
 #endif
 
 } // namespace
+
+TEST_CASE(render, surface_params) {
+    std::vector<render::SurfaceParam> params;
+    std::string error;
+    TEST_CHECK(render::parseSurfaceParams("//@param float a 1 range(0, 2)\n  //@param color c 1, 0.5, 0\n//@param float2 d 3 4\nSurface surf();\n",
+                                          "x.hlsl", params, error));
+    TEST_CHECK(params.size() == 3 && params[0].ranged && params[0].max == 2.0f && params[1].color);
+    // c fills the first float4 behind a, so d starts the second
+    TEST_CHECK(params[1].offset == 1 && params[2].offset == 4);
+    TEST_CHECK(render::surfaceParamsHlsl(params).find("p.c = v[0].yzw;") != std::string::npos);
+    f32 block[16];
+    render::packSurfaceParams(params, {{"c", 3, {0.1f, 0.2f, 0.3f}}, {"a", 2, {9.0f, 9.0f}}}, block);
+    TEST_CHECK(block[0] == 1.0f && block[1] == 0.1f && block[5] == 4.0f); // a value of the wrong size keeps the default
+    TEST_CHECK(render::parseSurfaceParams("//@param float2 a 0 0\n//@param float3 b 0 0 0\n", "x.hlsl", params, error));
+    TEST_CHECK(params[1].offset == 4); // b doesn't fit behind a
+    for (const char* bad : {"//@param int a 1", "//@param float 1a 1", "//@param float3 a 1", "//@param float a 1 range(2, 1)",
+                            "//@param float a 1\n//@param float a 2", "//@param float4 a 0 0 0 0\n//@param float4 b 0 0 0 0\n"
+                            "//@param float4 c 0 0 0 0\n//@param float4 d 0 0 0 0\n//@param float e 0"})
+        TEST_CHECK(!render::parseSurfaceParams(bad, "x.hlsl", params, error));
+}

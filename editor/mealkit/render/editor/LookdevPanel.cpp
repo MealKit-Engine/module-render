@@ -122,7 +122,7 @@ void LookdevPanel::drawContent(render::Renderer& renderer) {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem(tr("Materials"), nullptr, m_openMaterials ? ImGuiTabItemFlags_SetSelected : 0)) {
-            if (ImGui::BeginChild("##materialPage", ImVec2(0, ImGui::GetContentRegionAvail().y * 0.5f))) drawMaterials(); // the image keeps the other half
+            if (ImGui::BeginChild("##materialPage", ImVec2(0, ImGui::GetContentRegionAvail().y * 0.5f))) drawMaterials(renderer); // the image keeps the other half
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
@@ -164,7 +164,37 @@ void LookdevPanel::drawView() {
     else ImGui::TextDisabled("%s", m_model.c_str());
 }
 
-void LookdevPanel::drawMaterials() {
+void LookdevPanel::drawSurfaceParams(render::Renderer& renderer, u32 material) {
+    const std::vector<render::SurfaceParam>* params = renderer.materialSurfaceParams(material);
+    if (!params) return;
+    std::string file = renderer.materialSurfaceFile(material);
+    file = file.substr(file.find_last_of("/\\") + 1);
+    ImGui::SeparatorText(file.c_str());
+    if (params->empty()) return;
+    std::string json;
+    for (const render::SurfaceParam& p : *params) {
+        asset::SurfaceValue v = renderer.materialSurfaceValue(material, p);
+        const f32 min = p.ranged ? p.min : 0.0f, max = p.ranged ? p.max : 0.0f; // 0, 0 = no limits
+        const char* name = p.name.c_str();
+        ImGui::PushID(name);
+        propertyRow(name);
+        ImGui::SetNextItemWidth(-1.0f);
+        bool changed = false;
+        if (p.color) changed = ImGui::ColorEdit3("##value", v.value, ImGuiColorEditFlags_Float);
+        else if (p.ranged) changed = ImGui::SliderScalarN("##value", ImGuiDataType_Float, v.value, static_cast<int>(p.count), &min, &max);
+        else changed = ImGui::DragScalarN("##value", ImGuiDataType_Float, v.value, static_cast<int>(p.count), 0.01f);
+        ImGui::PopID();
+        if (changed) renderer.setMaterialSurfaceValue(material, v);
+        json += (json.empty() ? "{" : ", ") + ("\"mealkit_param_" + p.name + "\": ");
+        for (u32 i = 0; i < v.count; ++i) json += (i ? ", " : v.count > 1 ? "[" : "") + numbers("%.6g", v.value[i]);
+        if (v.count > 1) json += "]";
+    }
+    if (ImGui::Button(tr("Copy values"))) ImGui::SetClipboardText((json + "}").c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", tr("Preview only: paste them in Blender to keep them."));
+}
+
+void LookdevPanel::drawMaterials(render::Renderer& renderer) {
     m_materialsShown = true;
     if (!m_info || m_info->empty()) {
         ImGui::TextDisabled("%s", m_model.empty() ? tr("Pick a model in [Assets].") : tr("No materials."));
@@ -187,6 +217,7 @@ void LookdevPanel::drawMaterials() {
     }
     const asset::MaterialInfo& info = (*m_info)[static_cast<size_t>(m_material)];
     const asset::MaterialData& d = info.data;
+    drawSurfaceParams(renderer, info.gpuIndex); // first: the only values here that can be tried out
     const auto text = [](const char* label, const std::string& value) {
         propertyRow(label);
         ImGui::TextUnformatted(value.c_str());

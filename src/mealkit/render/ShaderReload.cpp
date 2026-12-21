@@ -1,6 +1,7 @@
 #include "mealkit/render/ShaderReload.h"
 
 #include "mealkit/render/SurfaceCook.h"
+#include "mealkit/render/SurfaceParams.h"
 
 #include <cstring>
 
@@ -12,6 +13,7 @@
 
 #include <chrono>
 #include <deque>
+#include <sstream>
 #include <thread>
 #include <vector>
 #endif
@@ -19,25 +21,34 @@
 namespace mealkit::render {
 
 namespace {
-constexpr u32 kSurfaceMagic = 0x3146534Du; // "MSF1"
+constexpr u32 kSurfaceMagic = 0x3246534Du; // "MSF2"
 } // namespace
 
-// Magic, then six blobs (size, bytes): DXIL per lighting model, then SPIR-V
-std::string writeCookedSurface(const std::string (&code)[2][ShaderReloader::kSurfaceVariants]) {
+// Magic, then seven blobs (size, bytes): the //@param lines, DXIL per lighting model, then SPIR-V
+std::string writeCookedSurface(const std::string& params, const std::string (&code)[2][ShaderReloader::kSurfaceVariants]) {
     std::string out(reinterpret_cast<const char*>(&kSurfaceMagic), 4);
+    const auto blob = [&out](const std::string& bytes) {
+        const u32 size = static_cast<u32>(bytes.size());
+        out.append(reinterpret_cast<const char*>(&size), 4);
+        out += bytes;
+    };
+    blob(params);
     for (const auto& format : code)
-        for (const std::string& blob : format) {
-            const u32 size = static_cast<u32>(blob.size());
-            out.append(reinterpret_cast<const char*>(&size), 4);
-            out += blob;
-        }
+        for (const std::string& bytes : format) blob(bytes);
     return out;
 }
 
-bool readCookedSurface(const std::string& bytes, bool spirv, std::string (&out)[ShaderReloader::kSurfaceVariants]) {
+bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params, std::string (&out)[ShaderReloader::kSurfaceVariants]) {
     size_t at = 4;
     u32 magic = 0;
     if (bytes.size() < 4 || (std::memcpy(&magic, bytes.data(), 4), magic != kSurfaceMagic)) return false;
+    u32 length = 0;
+    if (at + 4 > bytes.size()) return false;
+    std::memcpy(&length, bytes.data() + at, 4);
+    at += 4;
+    if (length > bytes.size() - at) return false;
+    params.assign(bytes, at, length);
+    at += length;
     for (u32 i = 0; i < 2 * ShaderReloader::kSurfaceVariants; ++i) {
         u32 size = 0;
         if (at + 4 > bytes.size()) return false;
@@ -63,7 +74,13 @@ bool compileVariants(const std::string& dxc, const std::string& sourceDir, const
                      const std::string& flags, std::string (&out)[ShaderReloader::kSurfaceVariants]) {
     // The wrapper only includes, so DXC reports errors at the surface file's own lines (mkrender_surface_shader in MkRender's CMakeLists.txt)
     const std::string wrapper = outDir + "/surface.wrapper.hlsl", binary = outDir + "/surface.bin";
-    if (!writeTextFile(wrapper, "#include \"Surface.hlsli\"\n#include \"" + file + "\"\n#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n")) return false;
+    std::string source, error;
+    std::vector<SurfaceParam> params;
+    if (!readTextFile(file, source) || !parseSurfaceParams(source, file, params, error)) {
+        MEALKIT_ERROR("Surface shader %s failed to compile\n%s", file.c_str(), error.empty() ? "cannot read the file" : error.c_str());
+        return false;
+    }
+    if (!writeTextFile(wrapper, surfaceParamsHlsl(params) + "#include \"Surface.hlsli\"\n#include \"" + file + "\"\n#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n")) return false;
     const std::string entry = flags.find("-spirv") != std::string::npos ? " -fspv-entrypoint-name=PSMain" : "";
     for (u32 i = 0; i < ShaderReloader::kSurfaceVariants; ++i) {
         const std::string line = "\"" + dxc + "\" -nologo -T " + kProfiles[1] + " -E PSMain " + flags + entry + " -D LIGHTING_MODEL=" +
@@ -101,7 +118,13 @@ bool cookSurfaceShader(const std::string& file, std::string& out, std::string& e
             error = "does not compile (see the log)";
             return false;
         }
-    out = writeCookedSurface(code);
+    std::string source, declarations;
+    readTextFile(file, source);
+    std::istringstream lines(source);
+    for (std::string line; std::getline(lines, line);)
+        if (const size_t at = line.find_first_not_of(" \t"); at != std::string::npos && line.compare(at, 8, "//@param") == 0)
+            declarations += line + "\n";
+    out = writeCookedSurface(declarations, code);
     return true;
 }
 
