@@ -6,9 +6,11 @@
 #include "mealkit/scene/Scene.h"
 #include "mealkit/sim/Table.h"
 
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 // Sprites in the world (docs/DECISIONS.md 2026-11-10 "2D games run on the 3D engine"): sprite images and the scene's
 // sprite objects (scene::kTypeSprite). View only: nothing here touches the simulation.
@@ -24,15 +26,35 @@ public:
         // from its mkSz chunk, so sprites sized from these keep their size on screen
         u32 width = 0, height = 0;
     };
-    explicit SpriteTextures(Renderer& renderer) : m_renderer(renderer) {}
-    // Outside a frame or inside one before DrawList::submit. An empty path or a missing file gives the white texture
+    explicit SpriteTextures(Renderer& renderer);
+    ~SpriteTextures(); // waits for the images still on workers (before the renderer shuts down, or after cancel())
+    SpriteTextures(const SpriteTextures&) = delete;
+    SpriteTextures& operator=(const SpriteTextures&) = delete;
+    // Outside a frame or inside one before DrawList::submit. An empty path or a missing file gives the white texture.
+    // An image that isn't loaded is loaded now (a requested one is only finished), so what is drawn is always right
     const Texture& get(const std::string& assetPath);
+
+    // Loading ahead (docs/DECISIONS.md 2026-12-22 "Sprite images load ahead"): request() queues an image to be read and decoded on
+    // the job workers, pump() once a frame uploads finished ones until budgetMs is spent (at least one) and returns how many.
+    // Without workers (browser) pump() does the decoding too. pending() = requested and not uploaded
+    void request(const std::string& assetPath);
+    u32 pump(f64 budgetMs);
+    u32 pending() const { return static_cast<u32>(m_pending.size()); }
+    void cancel(); // drops every request not uploaded
+    // Frees an image and its GPU texture (outside a frame; waits for the GPU). The next get() or request() loads it again
+    void unload(const std::string& assetPath);
 
 private:
     struct Entry {
         Texture texture;
         i64 writeTime = 0;
     };
+    struct Decoded;
+    struct Pending;
+    static void decode(const std::string& file, Decoded& out); // any thread
+    const Texture& publish(const std::string& assetPath, const Decoded& image);
+    void startWaiting();
+    std::vector<std::unique_ptr<Pending>> m_pending; // in the order requested
     Renderer& m_renderer;
     std::unordered_map<std::string, Entry> m_entries;
     Texture m_white;

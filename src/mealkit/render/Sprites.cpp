@@ -2,9 +2,12 @@
 
 #include "mealkit/core/Log.h"
 #include "mealkit/data/Tables.h"
+#include "mealkit/jobs/Jobs.h"
 #include "mealkit/platform/Paths.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <vector>
 
@@ -20,11 +23,19 @@ namespace mealkit::render {
 namespace {
 
 f32 toLinear(u8 v) {
-    const f32 c = static_cast<f32>(v) / 255.0f;
-    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    static const std::array<f32, 256> table = [] { // every pixel goes through here
+        std::array<f32, 256> t{};
+        for (size_t i = 0; i < t.size(); ++i) {
+            const f32 c = static_cast<f32>(i) / 255.0f;
+            t[i] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    return table[v];
 }
 
 u8 toSrgb(f32 c) {
+    if (c <= 0.0f) return 0; // most of a cut-out sprite is empty
     c = std::clamp(c, 0.0f, 1.0f);
     const f32 s = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
     return static_cast<u8>(std::lround(s * 255.0f));
@@ -89,6 +100,60 @@ std::vector<u8> buildMips(const u8* rgba, u32 width, u32 height, u32& mipCount) 
 
 } // namespace
 
+// An image read and decoded, ready to upload
+struct SpriteTextures::Decoded {
+    i64 writeTime = 0;
+    std::vector<u8> mips; // empty: `error` says why
+    u32 mipCount = 0;
+    u32 width = 0, height = 0; // the picture's own
+    Texture size;              // what Texture reports (originalSize)
+    std::string error;
+};
+
+struct SpriteTextures::Pending {
+    std::string path, file;
+    Decoded image;
+    bool started = false;
+    jobs::Task task; // last: destroyed (waited for) before what its job writes
+};
+
+SpriteTextures::SpriteTextures(Renderer& renderer) : m_renderer(renderer) {}
+SpriteTextures::~SpriteTextures() { cancel(); }
+void SpriteTextures::cancel() { m_pending.clear(); }
+
+void SpriteTextures::decode(const std::string& file, Decoded& out) {
+    std::string bytes;
+    if (file.empty() || !readTextFile(file, bytes)) {
+        out.error = "not found";
+        return;
+    }
+    int w = 0, h = 0, channels = 0;
+    stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &w, &h, &channels, 4);
+    if (!pixels) {
+        out.error = std::string("cannot be decoded (") + stbi_failure_reason() + ")";
+        return;
+    }
+    out.width = out.size.width = static_cast<u32>(w);
+    out.height = out.size.height = static_cast<u32>(h);
+    out.mips = buildMips(pixels, out.width, out.height, out.mipCount);
+    stbi_image_free(pixels);
+    originalSize(bytes, out.size.width, out.size.height);
+}
+
+const SpriteTextures::Texture& SpriteTextures::publish(const std::string& assetPath, const Decoded& image) {
+    Entry& entry = m_entries[assetPath];
+    entry.writeTime = image.writeTime; // a broken or missing file is tried again only when it changes
+    entry.texture = {};
+    if (image.mips.empty()) {
+        MEALKIT_WARN("Sprite: %s %s", assetPath.c_str(), image.error.c_str());
+        return m_white;
+    }
+    // A changed file gets a new texture; the old one stays in the bindless heap (this may run inside a frame that draws it)
+    entry.texture = image.size;
+    entry.texture.index = m_renderer.createTexture({image.width, image.height, image.mipCount, rhi::Format::Rgba8Srgb, image.mips.data()});
+    return entry.texture;
+}
+
 const SpriteTextures::Texture& SpriteTextures::get(const std::string& assetPath) {
     if (m_white.index == 0) {
         const u8 white[4] = {255, 255, 255, 255};
@@ -99,30 +164,78 @@ const SpriteTextures::Texture& SpriteTextures::get(const std::string& assetPath)
     const i64 time = file.empty() ? 0 : static_cast<i64>(fileWriteTime(file));
     auto it = m_entries.find(assetPath);
     if (it != m_entries.end() && it->second.writeTime == time) return it->second.texture.width ? it->second.texture : m_white;
-    Entry& entry = m_entries[assetPath];
-    entry.writeTime = time; // a broken or missing file is tried again only when it changes
-    std::string bytes;
-    if (file.empty() || !readTextFile(file, bytes)) {
-        MEALKIT_WARN("Sprite: %s not found", assetPath.c_str());
-        entry.texture = {};
-        return m_white;
+    Decoded image;
+    for (size_t i = 0; i < m_pending.size(); ++i) { // requested: take it over, at whatever point it is
+        Pending& p = *m_pending[i];
+        if (p.path != assetPath) continue;
+        p.task.wait();
+        if (p.started && p.image.writeTime == time) image = std::move(p.image);
+        m_pending.erase(m_pending.begin() + static_cast<std::ptrdiff_t>(i));
+        break;
     }
-    int w = 0, h = 0, channels = 0;
-    stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &w, &h, &channels, 4);
-    if (!pixels) {
-        MEALKIT_WARN("Sprite: cannot decode %s (%s)", assetPath.c_str(), stbi_failure_reason());
-        entry.texture = {};
-        return m_white;
+    if (image.mips.empty() && image.error.empty()) decode(file, image);
+    image.writeTime = time;
+    return publish(assetPath, image);
+}
+
+void SpriteTextures::request(const std::string& assetPath) {
+    if (assetPath.empty() || m_entries.count(assetPath)) return;
+    for (const auto& p : m_pending)
+        if (p->path == assetPath) return;
+    auto pending = std::make_unique<Pending>();
+    pending->path = assetPath;
+    m_pending.push_back(std::move(pending));
+    startWaiting();
+}
+
+// Only a few at a time go to the pool, which physics and culling share, and decoded images waiting for upload stay few
+void SpriteTextures::startWaiting() {
+    const u32 most = jobs::workerCount() * 4;
+    u32 running = 0;
+    for (const auto& p : m_pending) {
+        if (running >= most) break;
+        ++running;
+        if (p->started) continue;
+        p->started = true;
+        p->file = findAssetFile(p->path);
+        p->image.writeTime = p->file.empty() ? 0 : static_cast<i64>(fileWriteTime(p->file));
+        Pending* raw = p.get(); // stays valid: destroying a Pending waits for its task
+        p->task = jobs::run([raw] { decode(raw->file, raw->image); });
     }
-    u32 mips = 0;
-    const std::vector<u8> data = buildMips(pixels, static_cast<u32>(w), static_cast<u32>(h), mips);
-    stbi_image_free(pixels);
-    // A changed file gets a new texture; the old one stays in the bindless heap (the renderer doesn't delete textures)
-    entry.texture.index = m_renderer.createTexture({static_cast<u32>(w), static_cast<u32>(h), mips, rhi::Format::Rgba8Srgb, data.data()});
-    entry.texture.width = static_cast<u32>(w);
-    entry.texture.height = static_cast<u32>(h);
-    originalSize(bytes, entry.texture.width, entry.texture.height);
-    return entry.texture;
+}
+
+u32 SpriteTextures::pump(f64 budgetMs) {
+    const auto start = std::chrono::steady_clock::now();
+    u32 published = 0;
+    for (size_t i = 0; i < m_pending.size();) {
+        Pending& p = *m_pending[i];
+        if (!p.started) {
+            if (jobs::workerCount() > 0) break; // the rest wait for a worker
+            p.started = true;
+            p.file = findAssetFile(p.path);
+            p.image.writeTime = p.file.empty() ? 0 : static_cast<i64>(fileWriteTime(p.file));
+            decode(p.file, p.image);
+        }
+        if (!p.task.isReady()) {
+            ++i;
+            continue;
+        }
+        p.task.wait();
+        publish(p.path, p.image);
+        ++published;
+        m_pending.erase(m_pending.begin() + static_cast<std::ptrdiff_t>(i));
+        if (std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - start).count() >= budgetMs) break;
+    }
+    startWaiting();
+    return published;
+}
+
+void SpriteTextures::unload(const std::string& assetPath) {
+    std::erase_if(m_pending, [&](const auto& p) { return p->path == assetPath; });
+    const auto it = m_entries.find(assetPath);
+    if (it == m_entries.end()) return;
+    if (it->second.texture.width) m_renderer.destroyTexture(it->second.texture.index);
+    m_entries.erase(it);
 }
 
 bool SpriteClips::load() {
