@@ -25,6 +25,9 @@ public:
         // Pixels (0 for missing files, which draw white). A PNG the browser cook halved (game/Cook.h) gives its original size
         // from its mkSz chunk, so sprites sized from these keep their size on screen
         u32 width = 0, height = 0;
+        // The part of the texture the picture fills. 1 except for a compressed one, whose texture is padded to whole 4x4 blocks:
+        // setTexture puts them into a Sprite. Reading the index alone (decals, light cookies) shows up to 3 repeated edge pixels
+        f32 u = 1.0f, v = 1.0f;
     };
     explicit SpriteTextures(Renderer& renderer);
     ~SpriteTextures(); // waits for the images still on workers (before the renderer shuts down, or after cancel())
@@ -41,6 +44,8 @@ public:
     u32 pump(f64 budgetMs);
     u32 pending() const { return static_cast<u32>(m_pending.size()); }
     void cancel(); // drops every request not uploaded
+    // Images waiting to be compressed for the next load (setCompressedSprites; dev builds). get() and pump() work them off
+    u32 compressing() const { return static_cast<u32>(m_compress.size()); }
     // Frees an image and its GPU texture (outside a frame; waits for the GPU). The next get() or request() loads it again
     void unload(const std::string& assetPath);
 
@@ -48,17 +53,34 @@ private:
     struct Entry {
         Texture texture;
         i64 writeTime = 0;
+        f64 checked = 0.0; // when the file's time was last read (seconds): four times a second at most
     };
     struct Decoded;
     struct Pending;
-    static void decode(const std::string& file, Decoded& out); // any thread
+    static void decode(const std::string& file, bool compressed, Decoded& out); // any thread. compressed: isCompressedSprite
     const Texture& publish(const std::string& assetPath, const Decoded& image);
     void startWaiting();
+    void startCompressing();
     std::vector<std::unique_ptr<Pending>> m_pending; // in the order requested
+    std::vector<std::unique_ptr<Pending>> m_compress; // the first few are on workers
     Renderer& m_renderer;
     std::unordered_map<std::string, Entry> m_entries;
     Texture m_white;
 };
+
+// Compressed sprite images: BC7, a quarter of the memory of the plain RGBA8 texture. Only for the PNG folders or files named here (relative
+// to assets, separated by spaces; the project's `compressedSprites`, set by the game's and the editor's start), and only for images of at
+// least kCompressedSpritePixels: small pictures and pixel art show the block edges and save little.
+// A development build draws the plain picture the first time, compresses it on a worker and uses the result from the next load on
+// (build/cache/textures); the cook packs the compressed bytes under the PNG's path, and get() tells the two apart by content.
+inline constexpr u32 kCompressedSpritePixels = 256 * 256;
+void setCompressedSprites(std::string_view paths);
+bool isCompressedSprite(std::string_view assetPath); // named by setCompressedSprites (the size isn't looked at)
+// PNG bytes -> the compressed file (from the cache, or made and cached; dev builds). False and an empty error: too small, stays a PNG
+bool compressedSpriteBytes(const std::string& png, std::string& out, std::string& error);
+bool isCompressedSpriteFile(std::string_view bytes);
+// Its picture as straight sRGB RGBA8, for readers that need pixels (ui draws from an atlas). False for other bytes
+bool compressedSpritePixels(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba);
 
 // Flipbook clip (docs/DECISIONS.md 2026-11-23 "Flipbook clips are table data"): frames of a sheet played at a rate. One row of
 // assets/tables/sprite_clips.table per clip, row id = clip name. Frames are cells firstCell .. firstCell + frames - 1, counted
@@ -119,6 +141,8 @@ PixelView snapPixelView(Vec2 center, f32 halfHeight, f32 viewportHeightPixels, f
 
 // Fills a sprite for the image rect of one sheet cell (columns x rows, cell counted from the top left) and its pixel size
 void spriteCell(Sprite& out, u32 columns, u32 rows, u32 cell);
+// Gives a sprite its texture, once its u0..v1 (parts of the picture, 0..1) are set: they become parts of the texture (Texture::u, v)
+void setTexture(Sprite& out, const SpriteTextures::Texture& texture);
 
 // One scene sprite object (fields SpriteFields): world transform from the caller (flattened scene or worldTransform), the
 // object's color as tint. The object's `lit` field sets kSpriteLit (point lights from the frame: render::addSceneLights). flags is added to the sprite's (none defined for highlight yet)

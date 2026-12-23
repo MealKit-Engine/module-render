@@ -4,11 +4,15 @@
 #include "mealkit/data/Tables.h"
 #include "mealkit/jobs/Jobs.h"
 #include "mealkit/platform/Paths.h"
+#include "mealkit/render/TextureCache.h"
+
+#include <mkrhi/BcDecode.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 // Sprite PNGs are decoded in shipping builds too (unlike model textures, which ship cooked). Static copy so it doesn't
@@ -40,6 +44,33 @@ u8 toSrgb(f32 c) {
     const f32 s = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
     return static_cast<u8>(std::lround(s * 255.0f));
 }
+
+u32 pngU32(std::string_view png, size_t at) {
+    u32 v = 0;
+    for (size_t i = 0; i < 4; ++i) v = v << 8 | static_cast<u8>(png[at + i]);
+    return v;
+}
+// Big enough to be worth compressing (kCompressedSpritePixels), from the header alone
+bool largePng(std::string_view png) {
+    return png.size() >= 33 && png.compare(12, 4, "IHDR") == 0 && static_cast<u64>(pngU32(png, 16)) * pngU32(png, 20) >= kCompressedSpritePixels;
+}
+
+// The compressed file: this header, then .mktex bytes (TextureCache.h) of the premultiplied picture padded to whole blocks
+struct SpriteFileHeader {
+    char magic[4] = {'M', 'K', 'S', 'P'};
+    u32 version = 1;                // of this header; the compression's own is in the .mktex and the cache name
+    u32 width = 0, height = 0;      // the picture inside the texture
+    u32 shownWidth = 0, shownHeight = 0; // what Texture reports (originalSize)
+};
+// Cache names are per use of the same PNG: a value of its own beside asset::TextureUsage's
+constexpr auto kSpriteUsage = static_cast<mkrender::TextureUsage>(100 + SpriteFileHeader{}.version);
+
+std::vector<std::string>& compressedPaths() {
+    static std::vector<std::string> paths;
+    return paths;
+}
+
+f64 secondsNow() { return std::chrono::duration<f64>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // RGBA8 straight sRGB → mip chain of premultiplied linear-filtered pixels, encoded back to sRGB (alpha stays linear)
 // The size a PNG had before the browser cook halved it (game/Cook.h): chunk "mkSz" before IDAT, big-endian u32 width and height.
@@ -100,13 +131,108 @@ std::vector<u8> buildMips(const u8* rgba, u32 width, u32 height, u32& mipCount) 
 
 } // namespace
 
+void setCompressedSprites(std::string_view paths) {
+    static std::string given;
+    if (paths == given) return; // applyRenderStyle passes it whenever settings may have changed
+    given = paths;
+    std::vector<std::string>& out = compressedPaths();
+    out.clear();
+    while (!paths.empty()) {
+        const size_t space = paths.find(' ');
+        std::string path(paths.substr(0, space));
+        std::replace(path.begin(), path.end(), '\\', '/');
+        if (path.compare(0, 7, "assets/") == 0) path.erase(0, 7);
+        while (!path.empty() && path.back() == '/') path.pop_back();
+        if (!path.empty()) out.push_back(std::move(path));
+        paths = space == std::string_view::npos ? std::string_view() : paths.substr(space + 1);
+    }
+}
+
+bool isCompressedSprite(std::string_view assetPath) {
+    const std::vector<std::string>& paths = compressedPaths();
+    return std::any_of(paths.begin(), paths.end(), [&](const std::string& p) {
+        return assetPath.compare(0, p.size(), p) == 0 && (assetPath.size() == p.size() || assetPath[p.size()] == '/');
+    });
+}
+
+bool isCompressedSpriteFile(std::string_view bytes) { return bytes.size() > sizeof(SpriteFileHeader) && bytes.compare(0, 4, "MKSP") == 0; }
+
+namespace {
+bool readSpriteFile(const std::string& bytes, SpriteFileHeader& head, mkrender::CompressedTexture& texture) {
+    if (!isCompressedSpriteFile(bytes)) return false;
+    std::memcpy(&head, bytes.data(), sizeof(head));
+    return head.version == SpriteFileHeader{}.version && mkrender::readTextureFile(bytes.substr(sizeof(head)), texture) && head.width && head.height &&
+           head.width <= texture.width && head.height <= texture.height;
+}
+std::string cachedSpriteFile(const std::string& png) {
+    return textureCacheFolder() + "/" + mkrender::textureCacheName(png.data(), png.size(), kSpriteUsage);
+}
+} // namespace
+
+bool compressedSpritePixels(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba) {
+    SpriteFileHeader head;
+    mkrender::CompressedTexture t;
+    if (!readSpriteFile(bytes, head, t)) return false;
+    std::vector<u8> padded(static_cast<size_t>(t.width) * t.height * 4);
+    mkrhi::decodeBcToRgba8(t.format, t.width, t.height, t.data.data(), padded.data()); // mip 0 comes first
+    width = head.width, height = head.height;
+    rgba.resize(static_cast<size_t>(width) * height * 4);
+    for (u32 y = 0; y < height; ++y)
+        for (u32 x = 0; x < width; ++x) {
+            const u8* p = &padded[(static_cast<size_t>(y) * t.width + x) * 4];
+            u8* q = &rgba[(static_cast<size_t>(y) * width + x) * 4];
+            for (int c = 0; c < 3; ++c) q[c] = p[3] == 255 || p[3] == 0 ? p[c] : toSrgb(std::min(toLinear(p[c]) * 255.0f / static_cast<f32>(p[3]), 1.0f));
+            q[3] = p[3];
+        }
+    return true;
+}
+
+bool compressedSpriteBytes(const std::string& png, std::string& out, std::string& error) {
+    error.clear();
+    if (!largePng(png)) return false;
+    SpriteFileHeader head;
+    mkrender::CompressedTexture t;
+    const std::string file = cachedSpriteFile(png);
+    if (readTextFile(file, out) && readSpriteFile(out, head, t)) return true; // a file cut off by a crash is made again
+#if MEALKIT_DEBUG_UI
+    int w = 0, h = 0, channels = 0;
+    stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(png.data()), static_cast<int>(png.size()), &w, &h, &channels, 4);
+    if (!pixels) return error = std::string("cannot be decoded (") + stbi_failure_reason() + ")", false;
+    head = {};
+    head.width = head.shownWidth = static_cast<u32>(w);
+    head.height = head.shownHeight = static_cast<u32>(h);
+    originalSize(png, head.shownWidth, head.shownHeight);
+    // Whole blocks: DirectX 12 and WebGPU take no other size. The padding repeats the edge, so filtering at the picture's edge is as before
+    const u32 pw = (head.width + 3) / 4 * 4, ph = (head.height + 3) / 4 * 4;
+    std::vector<u8> padded(static_cast<size_t>(pw) * ph * 4);
+    for (u32 y = 0; y < ph; ++y)
+        for (u32 x = 0; x < pw; ++x) {
+            const u8* p = pixels + (static_cast<size_t>(std::min(y, head.height - 1)) * head.width + std::min(x, head.width - 1)) * 4;
+            u8* q = &padded[(static_cast<size_t>(y) * pw + x) * 4];
+            const f32 a = static_cast<f32>(p[3]) / 255.0f;
+            for (int c = 0; c < 3; ++c) q[c] = p[3] == 255 ? p[c] : toSrgb(toLinear(p[c]) * a); // premultiplied, so averaging mips is right as it is
+            q[3] = p[3];
+        }
+    stbi_image_free(pixels);
+    if (!mkrender::compressTexture(padded.data(), pw, ph, mkrender::TextureUsage::Color, t)) return error = "texture compression is not built in (MKBAKE_BC)", false;
+    out.assign(reinterpret_cast<const char*>(&head), sizeof(head));
+    out += mkrender::textureFileBytes(t);
+    if (!createDirectories(textureCacheFolder()) || !writeTextFile(file, out)) MEALKIT_WARN("Texture cache: cannot write %s", file.c_str());
+    return true;
+#else
+    return error = "sprites are compressed by development builds only", false;
+#endif
+}
+
 // An image read and decoded, ready to upload
 struct SpriteTextures::Decoded {
     i64 writeTime = 0;
     std::vector<u8> mips; // empty: `error` says why
     u32 mipCount = 0;
-    u32 width = 0, height = 0; // the picture's own
-    Texture size;              // what Texture reports (originalSize)
+    u32 width = 0, height = 0; // the texture's own
+    rhi::Format format = rhi::Format::Rgba8Srgb;
+    bool compressNext = false; // drawn plain now, compressed for the next load
+    Texture size;              // what Texture reports (originalSize), and the picture's part of the texture
     std::string error;
 };
 
@@ -114,17 +240,47 @@ struct SpriteTextures::Pending {
     std::string path, file;
     Decoded image;
     bool started = false;
+    bool compressed = false; // isCompressedSprite, asked on the main thread
     jobs::Task task; // last: destroyed (waited for) before what its job writes
 };
 
 SpriteTextures::SpriteTextures(Renderer& renderer) : m_renderer(renderer) {}
 SpriteTextures::~SpriteTextures() { cancel(); }
-void SpriteTextures::cancel() { m_pending.clear(); }
+void SpriteTextures::cancel() {
+    m_pending.clear();
+    m_compress.clear();
+}
 
-void SpriteTextures::decode(const std::string& file, Decoded& out) {
+void SpriteTextures::decode(const std::string& file, bool compressed, Decoded& out) {
     std::string bytes;
     if (file.empty() || !readTextFile(file, bytes)) {
         out.error = "not found";
+        return;
+    }
+    SpriteFileHeader head;
+    mkrender::CompressedTexture t;
+    bool ready = false;
+    if (isCompressedSpriteFile(bytes)) { // from a pack
+        ready = readSpriteFile(bytes, head, t);
+        if (!ready) {
+            out.error = "is a compressed sprite of another version (cook the game again)";
+            return;
+        }
+    } else if (compressed && largePng(bytes)) {
+        std::string cached;
+        ready = readTextFile(cachedSpriteFile(bytes), cached) && readSpriteFile(cached, head, t);
+        out.compressNext = !ready;
+    }
+    if (ready) {
+        out.width = t.width;
+        out.height = t.height;
+        out.mipCount = t.mipLevels;
+        out.format = t.format;
+        out.mips = std::move(t.data);
+        out.size.width = head.shownWidth;
+        out.size.height = head.shownHeight;
+        out.size.u = static_cast<f32>(head.width) / static_cast<f32>(t.width);
+        out.size.v = static_cast<f32>(head.height) / static_cast<f32>(t.height);
         return;
     }
     int w = 0, h = 0, channels = 0;
@@ -142,6 +298,7 @@ void SpriteTextures::decode(const std::string& file, Decoded& out) {
 
 const SpriteTextures::Texture& SpriteTextures::publish(const std::string& assetPath, const Decoded& image) {
     Entry& entry = m_entries[assetPath];
+    entry.checked = secondsNow();
     entry.writeTime = image.writeTime; // a broken or missing file is tried again only when it changes
     entry.texture = {};
     if (image.mips.empty()) {
@@ -150,7 +307,14 @@ const SpriteTextures::Texture& SpriteTextures::publish(const std::string& assetP
     }
     // A changed file gets a new texture; the old one stays in the bindless heap (this may run inside a frame that draws it)
     entry.texture = image.size;
-    entry.texture.index = m_renderer.createTexture({image.width, image.height, image.mipCount, rhi::Format::Rgba8Srgb, image.mips.data()});
+    entry.texture.index = m_renderer.createTexture({image.width, image.height, image.mipCount, image.format, image.mips.data()});
+#if MEALKIT_DEBUG_UI
+    if (image.compressNext && jobs::workerCount() > 0 && mkrender::hasTextureCompression() &&
+        std::none_of(m_compress.begin(), m_compress.end(), [&](const auto& p) { return p->path == assetPath; })) {
+        m_compress.push_back(std::make_unique<Pending>());
+        m_compress.back()->path = assetPath;
+    }
+#endif
     return entry.texture;
 }
 
@@ -160,10 +324,17 @@ const SpriteTextures::Texture& SpriteTextures::get(const std::string& assetPath)
         m_white.index = m_renderer.createTexture({1, 1, 1, rhi::Format::Rgba8Srgb, white});
     }
     if (assetPath.empty()) return m_white;
+    startCompressing();
+    // Every sprite asks every frame: the file is looked at four times a second, not each time
+    auto it = m_entries.find(assetPath);
+    const f64 now = secondsNow();
+    if (it != m_entries.end() && now - it->second.checked < 0.25) return it->second.texture.width ? it->second.texture : m_white;
     const std::string file = findAssetFile(assetPath);
     const i64 time = file.empty() ? 0 : static_cast<i64>(fileWriteTime(file));
-    auto it = m_entries.find(assetPath);
-    if (it != m_entries.end() && it->second.writeTime == time) return it->second.texture.width ? it->second.texture : m_white;
+    if (it != m_entries.end() && it->second.writeTime == time) {
+        it->second.checked = now;
+        return it->second.texture.width ? it->second.texture : m_white;
+    }
     Decoded image;
     for (size_t i = 0; i < m_pending.size(); ++i) { // requested: take it over, at whatever point it is
         Pending& p = *m_pending[i];
@@ -173,7 +344,7 @@ const SpriteTextures::Texture& SpriteTextures::get(const std::string& assetPath)
         m_pending.erase(m_pending.begin() + static_cast<std::ptrdiff_t>(i));
         break;
     }
-    if (image.mips.empty() && image.error.empty()) decode(file, image);
+    if (image.mips.empty() && image.error.empty()) decode(file, isCompressedSprite(assetPath), image);
     image.writeTime = time;
     return publish(assetPath, image);
 }
@@ -199,8 +370,37 @@ void SpriteTextures::startWaiting() {
         p->started = true;
         p->file = findAssetFile(p->path);
         p->image.writeTime = p->file.empty() ? 0 : static_cast<i64>(fileWriteTime(p->file));
+        p->compressed = isCompressedSprite(p->path);
         Pending* raw = p.get(); // stays valid: destroying a Pending waits for its task
-        p->task = jobs::run([raw] { decode(raw->file, raw->image); });
+        p->task = jobs::run([raw] { decode(raw->file, raw->compressed, raw->image); });
+    }
+}
+
+// A quarter of the workers at most and only while nothing waits to be shown: a large image takes one for seconds. Called by get as well
+// as pump: a game may pump only while it loads
+void SpriteTextures::startCompressing() {
+    if (m_compress.empty()) return;
+    const u32 most = std::max(jobs::workerCount() / 4, 1u);
+    u32 running = 0;
+    for (size_t i = 0; i < m_compress.size() && running < most;) {
+        Pending* raw = m_compress[i].get(); // stays valid: destroying a Pending waits for its task
+        if (raw->started && raw->task.isReady()) {
+            raw->task.wait();
+            m_compress.erase(m_compress.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        if (!raw->started) {
+            if (!m_pending.empty()) return;
+            raw->started = true;
+            raw->file = findAssetFile(raw->path);
+            raw->task = jobs::run([raw] {
+                std::string png, made, error;
+                if (readTextFile(raw->file, png) && !compressedSpriteBytes(png, made, error) && !error.empty())
+                    MEALKIT_WARN("Sprite: %s %s", raw->path.c_str(), error.c_str());
+            });
+        }
+        ++running;
+        ++i;
     }
 }
 
@@ -214,7 +414,7 @@ u32 SpriteTextures::pump(f64 budgetMs) {
             p.started = true;
             p.file = findAssetFile(p.path);
             p.image.writeTime = p.file.empty() ? 0 : static_cast<i64>(fileWriteTime(p.file));
-            decode(p.file, p.image);
+            decode(p.file, isCompressedSprite(p.path), p.image);
         }
         if (!p.task.isReady()) {
             ++i;
@@ -227,6 +427,7 @@ u32 SpriteTextures::pump(f64 budgetMs) {
         if (std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - start).count() >= budgetMs) break;
     }
     startWaiting();
+    startCompressing();
     return published;
 }
 
@@ -298,6 +499,14 @@ void spriteCell(Sprite& out, u32 columns, u32 rows, u32 cell) {
     out.v1 = out.v0 + ch;
 }
 
+void setTexture(Sprite& out, const SpriteTextures::Texture& texture) {
+    out.texture = texture.index;
+    out.u0 *= texture.u;
+    out.u1 *= texture.u;
+    out.v0 *= texture.v;
+    out.v1 *= texture.v;
+}
+
 void addSprite(DrawList& out, SpriteTextures& textures, const scene::Entity& e, const scene::Transform& world, const SpriteAnim* anim) {
     scene::SpriteFields f = scene::readObject<scene::SpriteFields>(e);
     if (anim && anim->clips) { // a clip (the view's choice, else the object's) replaces image, sheet and cell; an unknown name keeps the object's own
@@ -317,9 +526,9 @@ void addSprite(DrawList& out, SpriteTextures& textures, const scene::Entity& e, 
         s.position.y = anim->camera->y + (s.position.y - anim->camera->y) * f.parallax;
     }
     s.rotation = world.rotation;
-    s.texture = tex.index;
     const u32 columns = static_cast<u32>(std::max(f.columns, 1)), rows = static_cast<u32>(std::max(f.rows, 1));
     spriteCell(s, columns, rows, static_cast<u32>(std::max(f.cell, 0)));
+    setTexture(s, tex);
     if (f.pixelsPerUnit > 0.0f && tex.width) {
         s.width = static_cast<f32>(tex.width) / static_cast<f32>(columns) / f.pixelsPerUnit * world.scale.x;
         s.height = static_cast<f32>(tex.height) / static_cast<f32>(rows) / f.pixelsPerUnit * world.scale.y;
@@ -357,8 +566,8 @@ void addTilemap(DrawList& out, SpriteTextures& textures, const scene::Entity& e,
             if (tile < 0) continue;
             Sprite s;
             s.position = {world.position.x + static_cast<f32>(c) * f.cellSize, world.position.y + static_cast<f32>(height - 1 - r) * f.cellSize, world.position.z};
-            s.texture = tex.index;
             spriteCell(s, columns, rows, static_cast<u32>(tile));
+            setTexture(s, tex);
             s.width = f.cellSize;
             s.height = f.cellSize;
             s.pivotX = 0.0f; // the cell's bottom left corner

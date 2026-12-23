@@ -22,6 +22,7 @@
 #include "mealkit/platform/Socket.h"
 #include "mealkit/core/Reflect.h"
 #include "mealkit/core/TextFormat.h"
+#include "mealkit/platform/Image.h"
 #include "mealkit/platform/Input.h"
 #include "mealkit/platform/Pack.h"
 #include "mealkit/platform/Paths.h"
@@ -68,6 +69,56 @@ TEST_CASE(render, scene_sprites) {
 #endif
 
 #if MEALKIT_TEST_UI
+
+// Compressed sprite images: which paths, the padding to whole blocks and the picture's part of the texture, the cache
+TEST_CASE(render, compressed_sprites) {
+    render::setCompressedSprites("assets/textures/units/ textures/one.png");
+    TEST_CHECK(render::isCompressedSprite("textures/units/a/b.png") && render::isCompressedSprite("textures/one.png"));
+    TEST_CHECK(!render::isCompressedSprite("textures/units_small/a.png") && !render::isCompressedSprite("textures/one.png.png"));
+    render::setCompressedSprites("");
+    TEST_CHECK(!render::isCompressedSprite("textures/units/a/b.png"));
+
+    render::Sprite s;
+    render::spriteCell(s, 2, 1, 1);
+    render::SpriteTextures::Texture texture;
+    texture.index = 7;
+    texture.u = 0.5f, texture.v = 0.75f;
+    render::setTexture(s, texture);
+    TEST_CHECK(s.texture == 7 && s.u0 == 0.25f && s.u1 == 0.5f && s.v0 == 0.0f && s.v1 == 0.75f);
+
+#if MEALKIT_TEST_FRONT
+    std::string made, error;
+    TEST_CHECK(!render::compressedSpriteBytes("not a picture", made, error) && error.empty()); // stays as it is
+    if (!mkrender::hasTextureCompression()) return;
+    Image image; // 301 x 258: neither side is whole blocks
+    image.width = 301, image.height = 258;
+    image.rgba.resize(static_cast<size_t>(image.width) * image.height * 4);
+    for (size_t i = 0; i < image.rgba.size(); i += 4) {
+        const u32 x = static_cast<u32>(i / 4) % image.width;
+        image.rgba[i] = static_cast<u8>(x * 255 / image.width);
+        image.rgba[i + 1] = 40, image.rgba[i + 2] = 200, image.rgba[i + 3] = x < 150 ? 255 : 128;
+    }
+    const std::string file = executableDirectory() + "/test_sprite.png";
+    std::string png;
+    TEST_CHECK(savePng(file, image) && readTextFile(file, png));
+    TEST_CHECK(render::compressedSpriteBytes(png, made, error) && render::isCompressedSpriteFile(made) && !render::isCompressedSpriteFile(png));
+    u32 head[6] = {};
+    std::memcpy(head, made.data(), sizeof(head));
+    TEST_CHECK(head[2] == 301 && head[3] == 258 && head[4] == 301 && head[5] == 258);
+    mkrender::CompressedTexture t;
+    TEST_CHECK(mkrender::readTextureFile(made.substr(sizeof(head)), t) && t.width == 304 && t.height == 260 && t.format == rhi::Format::Bc7Srgb && t.mipLevels == 9);
+    u32 w = 0, h = 0; // back to pixels, for the UI: straight alpha again, close to what went in
+    std::vector<u8> pixels;
+    TEST_CHECK(!render::compressedSpritePixels(png, w, h, pixels) && render::compressedSpritePixels(made, w, h, pixels) && w == 301 && h == 258);
+    int off = 0;
+    for (size_t i = 0; i < pixels.size(); ++i) off = std::max(off, std::abs(static_cast<int>(pixels[i]) - static_cast<int>(image.rgba[i])));
+    TEST_CHECK(off <= 8);
+    std::string again; // from the cache, the same bytes
+    TEST_CHECK(render::compressedSpriteBytes(png, again, error) && again == made);
+    std::remove(file.c_str());
+    std::remove((render::textureCacheFolder() + "/" + mkrender::textureCacheName(png.data(), png.size(), static_cast<mkrender::TextureUsage>(101))).c_str());
+#endif
+}
 
 TEST_CASE(render, sprite_clips) {
     const reflect::TypeInfo* type = scene::findType(scene::kTypeSprite, nullptr);
