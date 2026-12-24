@@ -187,6 +187,19 @@ bool compressedSpritePixels(const std::string& bytes, u32& width, u32& height, s
     return true;
 }
 
+bool pictureSize(const std::string& bytes, u32& width, u32& height) {
+    if (isCompressedSpriteFile(bytes)) {
+        SpriteFileHeader head;
+        std::memcpy(&head, bytes.data(), sizeof(head));
+        width = head.shownWidth, height = head.shownHeight;
+    } else {
+        if (bytes.size() < 33 || bytes.compare(1, 3, "PNG") != 0 || bytes.compare(12, 4, "IHDR") != 0) return false;
+        width = pngU32(bytes, 16), height = pngU32(bytes, 20);
+        originalSize(bytes, width, height);
+    }
+    return width > 0 && height > 0;
+}
+
 bool compressedSpriteBytes(const std::string& png, std::string& out, std::string& error) {
     error.clear();
     if (!largePng(png)) return false;
@@ -237,7 +250,7 @@ struct SpriteTextures::Decoded {
 };
 
 struct SpriteTextures::Pending {
-    std::string path, file;
+    std::string path, file, replaced; // replaced: platform/Paths.h replacedAssetFile
     Decoded image;
     bool started = false;
     bool compressed = false; // isCompressedSprite, asked on the main thread
@@ -251,8 +264,17 @@ void SpriteTextures::cancel() {
     m_compress.clear();
 }
 
-void SpriteTextures::decode(const std::string& file, bool compressed, Decoded& out) {
-    std::string bytes;
+void SpriteTextures::decode(const std::string& file, const std::string& replaced, bool compressed, Decoded& out) {
+    std::string bytes, before;
+    // Whatever the picture's own size, it is drawn at the size of the one it stands in for
+    struct AtSize {
+        Texture& size;
+        u32 width = 0, height = 0;
+        ~AtSize() {
+            if (width && size.width) size.width = width, size.height = height;
+        }
+    } shown{out.size};
+    if (!replaced.empty() && readTextFile(replaced, before) && !pictureSize(before, shown.width, shown.height)) shown.width = 0;
     if (file.empty() || !readTextFile(file, bytes)) {
         out.error = "not found";
         return;
@@ -344,7 +366,7 @@ const SpriteTextures::Texture& SpriteTextures::get(const std::string& assetPath)
         m_pending.erase(m_pending.begin() + static_cast<std::ptrdiff_t>(i));
         break;
     }
-    if (image.mips.empty() && image.error.empty()) decode(file, isCompressedSprite(assetPath), image);
+    if (image.mips.empty() && image.error.empty()) decode(file, replacedAssetFile(assetPath), isCompressedSprite(assetPath), image);
     image.writeTime = time;
     return publish(assetPath, image);
 }
@@ -371,8 +393,9 @@ void SpriteTextures::startWaiting() {
         p->file = findAssetFile(p->path);
         p->image.writeTime = p->file.empty() ? 0 : static_cast<i64>(fileWriteTime(p->file));
         p->compressed = isCompressedSprite(p->path);
+        p->replaced = replacedAssetFile(p->path);
         Pending* raw = p.get(); // stays valid: destroying a Pending waits for its task
-        p->task = jobs::run([raw] { decode(raw->file, raw->compressed, raw->image); });
+        p->task = jobs::run([raw] { decode(raw->file, raw->replaced, raw->compressed, raw->image); });
     }
 }
 
@@ -414,7 +437,7 @@ u32 SpriteTextures::pump(f64 budgetMs) {
             p.started = true;
             p.file = findAssetFile(p.path);
             p.image.writeTime = p.file.empty() ? 0 : static_cast<i64>(fileWriteTime(p.file));
-            decode(p.file, isCompressedSprite(p.path), p.image);
+            decode(p.file, replacedAssetFile(p.path), isCompressedSprite(p.path), p.image);
         }
         if (!p.task.isReady()) {
             ++i;

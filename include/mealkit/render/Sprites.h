@@ -23,7 +23,8 @@ public:
     struct Texture {
         u32 index = 0;          // bindless index (Sprite::texture)
         // Pixels (0 for missing files, which draw white). A PNG the browser cook halved (game/Cook.h) gives its original size
-        // from its mkSz chunk, so sprites sized from these keep their size on screen
+        // from its mkSz chunk, so sprites sized from these keep their size on screen. A picture an asset overlay replaced
+        // (platform/Paths.h setAssetOverlays) gives the size of the one it stands in for
         u32 width = 0, height = 0;
         // The part of the texture the picture fills. 1 except for a compressed one, whose texture is padded to whole 4x4 blocks:
         // setTexture puts them into a Sprite. Reading the index alone (decals, light cookies) shows up to 3 repeated edge pixels
@@ -57,7 +58,8 @@ private:
     };
     struct Decoded;
     struct Pending;
-    static void decode(const std::string& file, bool compressed, Decoded& out); // any thread. compressed: isCompressedSprite
+    // Any thread. replaced: platform/Paths.h replacedAssetFile; compressed: isCompressedSprite
+    static void decode(const std::string& file, const std::string& replaced, bool compressed, Decoded& out);
     const Texture& publish(const std::string& assetPath, const Decoded& image);
     void startWaiting();
     void startCompressing();
@@ -81,6 +83,8 @@ bool compressedSpriteBytes(const std::string& png, std::string& out, std::string
 bool isCompressedSpriteFile(std::string_view bytes);
 // Its picture as straight sRGB RGBA8, for readers that need pixels (ui draws from an atlas). False for other bytes
 bool compressedSpritePixels(const std::string& bytes, u32& width, u32& height, std::vector<u8>& rgba);
+// The size a picture file (a PNG or a compressed sprite) is drawn at: SpriteTextures::Texture's width and height, without decoding it
+bool pictureSize(const std::string& bytes, u32& width, u32& height);
 
 // Flipbook clip (docs/DECISIONS.md 2026-11-23 "Flipbook clips are table data"): frames of a sheet played at a rate. One row of
 // assets/tables/sprite_clips.table per clip, row id = clip name. Frames are cells firstCell .. firstCell + frames - 1, counted
