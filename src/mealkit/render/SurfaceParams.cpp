@@ -113,7 +113,7 @@ std::string surfaceEditorPreamble(const std::vector<SurfaceParam>& params) {
     std::vector<SurfaceParam> all;
     for (const SurfaceParam& p : params)
         if (std::none_of(all.begin(), all.end(), [&p](const SurfaceParam& a) { return a.name == p.name; })) all.push_back(p);
-    return "// Written by the MealKit editor for code completion and checking; the game doesn't compile it\n"
+    return "// Written by MkEditor for code completion and checking; the game doesn't compile it\n"
            "#ifndef MK_SURFACE_EDITOR\n#define MK_SURFACE_EDITOR\n#include \"SurfaceTexture.hlsli\"\n" +
            surfaceParamsHlsl(all) + "#include \"Surface.hlsli\"\n"
            // The extension compiles a surface file as a DXC library, and SPIR-V refuses one without an entry point
