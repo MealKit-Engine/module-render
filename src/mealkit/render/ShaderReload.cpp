@@ -29,6 +29,7 @@ namespace mealkit::render {
 
 namespace {
 constexpr u32 kSurfaceMagic = 0x3346534Du; // "MSF3"
+constexpr u32 kParticleMagic = 0x3154504Du; // "MPT1"
 
 // A blob is its size and its bytes
 void putBlob(std::string& out, const std::string& bytes) {
@@ -59,6 +60,21 @@ std::string writeCookedSurface(const std::string& params, const ShaderReloader::
         for (const std::string& bytes : format.vs) putBlob(out, bytes);
     }
     return out;
+}
+
+std::string writeCookedParticle(const std::string (&code)[2]) {
+    std::string out(reinterpret_cast<const char*>(&kParticleMagic), 4);
+    for (const std::string& bytes : code) putBlob(out, bytes);
+    return out;
+}
+
+bool readCookedParticle(const std::string& bytes, bool spirv, std::string& ps) {
+    size_t at = 4;
+    u32 magic = 0;
+    std::string code[2];
+    if (bytes.size() < 4 || (std::memcpy(&magic, bytes.data(), 4), magic != kParticleMagic) || !getBlob(bytes, at, code[0]) || !getBlob(bytes, at, code[1])) return false;
+    ps = std::move(code[spirv ? 1 : 0]);
+    return !ps.empty();
 }
 
 std::string surfaceIncludeDirectory() {
@@ -183,6 +199,39 @@ void writeCache(const std::string& folder, const std::string& path, const Shader
     for (size_t i = 0; i < entries.size() - kCacheEntries; ++i) std::filesystem::remove(entries[i].second, ec);
 }
 
+// Compiles source to `into` through the file binary, waiting for it. what and file: for the log
+bool runDxc(const std::string& dxc, const std::string& sourceDir, const std::string& options, const std::string& source, const std::string& binary, const char* what,
+            const std::string& file, std::string& into, std::string* log) {
+    const std::string line = "\"" + dxc + "\" -nologo " + options + " -I \"" + sourceDir + "\" -Fo \"" + binary + "\" \"" + source + "\"";
+    ChildProcess process;
+    std::string output;
+    if (!process.start(line, sourceDir)) {
+        MEALKIT_WARN("%s: cannot run %s", what, dxc.c_str());
+        return false;
+    }
+    while (process.poll(output)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    if (process.exitCode() != 0) {
+        if (log) *log = output;
+        MEALKIT_ERROR("%s %s failed to compile\n%s", what, file.c_str(), output.c_str());
+        return false;
+    }
+    return readTextFile(binary, into);
+}
+
+// ParticleLook.hlsl PSLook with the file's surfParticle() (mkrender_particle_shader in MkRender's CMakeLists.txt)
+bool compileParticleFile(const std::string& dxc, const std::string& sourceDir, const std::string& outDir, const std::string& file, const std::string& flags,
+                         std::string& ps, std::string* log = nullptr) {
+    const std::string wrapper = outDir + "/particle.wrapper.hlsl";
+    if (!writeTextFile(wrapper, "#include \"ParticleSurface.hlsli\"\n#include \"" + file + "\"\n#define MK_PARTICLE_FILE 1\n#include \"ParticleLook.hlsl\"\n")) return false;
+    const bool spirv = flags.find("-spirv") != std::string::npos;
+    return runDxc(dxc, sourceDir, "-T ps_6_6 -E PSLook " + flags + (spirv ? " -fspv-entrypoint-name=PSMain" : ""), wrapper, outDir + "/particle.bin", "Particle shader", file, ps, log);
+}
+
+// Release options of MkRender's CMakeLists.txt, DXIL and SPIR-V: a cook makes both whatever this build's backend is
+constexpr const char* kCookFlags[2] = {"-O3 -Qstrip_debug -Qstrip_reflect",
+                                       "-O3 -spirv -fspv-target-env=vulkan1.1 -fspv-extension=SPV_EXT_descriptor_indexing "
+                                       "-fspv-extension=SPV_EXT_demote_to_helper_invocation"};
+
 // Forward.hlsl PSMain per lighting model with the file's surf(), and with "//@vertex" its vertex entry points with surfOffset
 bool compileVariants(const std::string& dxc, const std::string& sourceDir, const std::string& outDir, const std::string& file,
                      const std::string& flags, ShaderReloader::SurfaceBytes& out, std::string* log = nullptr, ShaderCounts* counts = nullptr) {
@@ -213,22 +262,9 @@ bool compileVariants(const std::string& dxc, const std::string& sourceDir, const
     const bool spirv = flags.find("-spirv") != std::string::npos;
     const auto compile = [&](const char* profile, const char* entry, const char* renamed, const std::string& define,
                              const std::string& list, std::string& into) {
-        const std::string line = "\"" + dxc + "\" -nologo -T " + profile + " -E " + entry + " " + flags +
-                                 (spirv ? std::string(" -fspv-entrypoint-name=") + renamed : std::string()) + define + " -I \"" + sourceDir +
-                                 "\" -Fo \"" + binary + "\"" + (list.empty() ? std::string() : " -Fc \"" + list + "\"") + " \"" + wrapper + "\"";
-        ChildProcess process;
-        std::string output;
-        if (!process.start(line, sourceDir)) {
-            MEALKIT_WARN("Surface shader: cannot run %s", dxc.c_str());
-            return false;
-        }
-        while (process.poll(output)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        if (process.exitCode() != 0) {
-            if (log) *log = output;
-            MEALKIT_ERROR("Surface shader %s failed to compile\n%s", file.c_str(), output.c_str());
-            return false;
-        }
-        return readTextFile(binary, into);
+        const std::string options = std::string("-T ") + profile + " -E " + entry + " " + flags + (spirv ? std::string(" -fspv-entrypoint-name=") + renamed : std::string()) +
+                                    define + (list.empty() ? std::string() : " -Fc \"" + list + "\"");
+        return runDxc(dxc, sourceDir, options, wrapper, binary, "Surface shader", file, into, log);
     };
     for (u32 i = 0; i < ShaderReloader::kSurfaceVariants; ++i) {
         if (!compile(kProfiles[1], "PSMain", "PSMain", " -D LIGHTING_MODEL=" + std::to_string(i), counts ? listing : std::string(), out.ps[i]))
@@ -251,13 +287,9 @@ bool cookSurfaceShader(const std::string& file, std::string& out, std::string& e
         error = "surface shaders need DXC and the engine's shader folder (build the engine on this PC)";
         return false;
     }
-    // Release options of MkRender's CMakeLists.txt, both formats whatever this build's backend is
-    const char* const flags[2] = {"-O3 -Qstrip_debug -Qstrip_reflect",
-                                  "-O3 -spirv -fspv-target-env=vulkan1.1 -fspv-extension=SPV_EXT_descriptor_indexing "
-                                  "-fspv-extension=SPV_EXT_demote_to_helper_invocation"};
     ShaderReloader::SurfaceBytes code[2];
     for (u32 f = 0; f < 2; ++f)
-        if (!compileVariants(dxc, sourceDir, outDir, file, flags[f], code[f])) {
+        if (!compileVariants(dxc, sourceDir, outDir, file, kCookFlags[f], code[f])) {
             error = "does not compile (see the log)";
             return false;
         }
@@ -268,6 +300,22 @@ bool cookSurfaceShader(const std::string& file, std::string& out, std::string& e
         if (const size_t at = line.find_first_not_of(" \t"); at != std::string::npos && (line.compare(at, 8, "//@param") == 0 || line.compare(at, 9, "//@vertex") == 0))
             declarations += line + "\n";
     out = writeCookedSurface(declarations, code);
+    return true;
+}
+
+bool cookParticleShader(const std::string& file, std::string& out, std::string& error) {
+    const std::string outDir = MEALKIT_SHADER_HOT_DIR, dxc = MEALKIT_SHADER_DXC_PATH, sourceDir = MEALKIT_SHADER_SOURCE_DIR;
+    if (!directoryExists(sourceDir) || !fileExists(dxc) || !createDirectories(outDir)) {
+        error = "particle shaders need DXC and the engine's shader folder (build the engine on this PC)";
+        return false;
+    }
+    std::string code[2];
+    for (u32 f = 0; f < 2; ++f)
+        if (!compileParticleFile(dxc, sourceDir, outDir, file, kCookFlags[f], code[f])) {
+            error = "does not compile (see the log)";
+            return false;
+        }
+    out = writeCookedParticle(code);
     return true;
 }
 
@@ -285,6 +333,13 @@ struct ShaderReloader::Impl {
         SurfaceFailed failed;
         unsigned long long time = 0;
     };
+    struct ParticleFile {
+        std::string file;
+        ParticleApply apply;
+        unsigned long long time = 0;
+    };
+    std::vector<ParticleFile> particles;
+    unsigned long long particleIncludeTime = 0;
     std::vector<SurfaceFile> surfaces;
     std::map<std::string, std::array<ShaderCounts, kSurfaceVariants>> counts; // by file
     unsigned long long surfaceIncludeTime = 0;
@@ -383,6 +438,16 @@ void ShaderReloader::watchSurface(const std::string& file, SurfaceApply apply, S
     m->surfaces.push_back({file, std::move(apply), std::move(failed), fileWriteTime(file)});
 }
 
+bool ShaderReloader::compileParticle(const std::string& file, std::string& ps, std::string* log) {
+    return m->enabled && compileParticleFile(m->dxc, m->sourceDir, m->outDir, file, MEALKIT_SHADER_HOT_FLAGS, ps, log);
+}
+
+void ShaderReloader::watchParticle(const std::string& file, ParticleApply apply) {
+    if (!m->enabled) return;
+    m->particleIncludeTime = fileWriteTime(m->source("ParticleLook.hlsl"));
+    m->particles.push_back({file, std::move(apply), fileWriteTime(file)});
+}
+
 void ShaderReloader::update() {
     if (!m->enabled) return;
     if (m->busy) {
@@ -428,6 +493,18 @@ void ShaderReloader::update() {
         }
         if (s.apply(code)) MEALKIT_INFO("Shader reloaded: %s", s.file.c_str());
     }
+    if (!m->particles.empty()) {
+        const unsigned long long look = fileWriteTime(m->source("ParticleLook.hlsl"));
+        const bool allParticles = all || look != m->particleIncludeTime;
+        m->particleIncludeTime = look;
+        for (Impl::ParticleFile& p : m->particles) {
+            const unsigned long long t = fileWriteTime(p.file);
+            if (t == p.time && !allParticles) continue;
+            p.time = t;
+            std::string ps;
+            if (compileParticle(p.file, ps) && p.apply(ps)) MEALKIT_INFO("Shader reloaded: %s", p.file.c_str());
+        }
+    }
     for (size_t i = 0; i < m->programs.size(); ++i) {
         const unsigned long long t = fileWriteTime(m->source(m->programs[i].file));
         if (t != m->programs[i].time || all) m->enqueue(i);
@@ -444,6 +521,12 @@ bool ShaderReloader::enabled() const { return false; }
 void ShaderReloader::add(const char*, Apply, const char*, const char*, const char*) {}
 bool ShaderReloader::compileSurface(const std::string&, SurfaceBytes&, std::string*) { return false; }
 void ShaderReloader::watchSurface(const std::string&, SurfaceApply, SurfaceFailed) {}
+bool ShaderReloader::compileParticle(const std::string&, std::string&, std::string*) { return false; }
+void ShaderReloader::watchParticle(const std::string&, ParticleApply) {}
+bool cookParticleShader(const std::string&, std::string&, std::string& error) {
+    error = "this build can't compile shaders";
+    return false;
+}
 bool ShaderReloader::surfaceCounts(const std::string&, ShaderCounts (&)[kSurfaceVariants]) const { return false; }
 bool cookSurfaceShader(const std::string&, std::string&, std::string& error) {
     error = "this build can't compile shaders";
