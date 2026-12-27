@@ -60,6 +60,9 @@ public:
     u32 surfaceShader(const std::string& file);
     // Draws the material with that file, its parameters set from the material's values (the file's defaults for the rest)
     void setMaterialSurfaceFile(u32 material, const std::string& file, const std::vector<asset::SurfaceValue>& values);
+    // The id of a project particle shader file (assets/shaders/<name>.particle.hlsl) for DrawList::addParticleLook, compiled on first use and reloaded
+    // when it changes. 0 (particles without it): it doesn't compile, or it isn't cooked for this build. Outside a frame
+    u32 particleShader(const std::string& file);
     // Every surface shader asked for so far, with its cost (empty without shader hot reload)
     std::vector<SurfaceStats> surfaceStats();
     // Compile errors of the surface shaders that are broken right now (the material keeps the last shader that compiled)
@@ -94,6 +97,7 @@ private:
     std::map<std::string, std::vector<SurfaceProblem>> m_surfaceErrors;  // by file
     std::vector<ShaderCounts> m_surfaceBaseline;                         // per lighting model, measured on first use
     std::unordered_map<std::string, u32> m_surfaces; // file -> mkrender surface id
+    std::unordered_map<std::string, u32> m_particleShaders; // file -> mkrender id
     std::string m_capturePath;
     mkrender::Image m_targetCapture;
     mealkit::Image* m_targetOut = nullptr;

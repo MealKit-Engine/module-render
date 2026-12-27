@@ -42,6 +42,10 @@ public:
     bool compileSurface(const std::string& file, SurfaceBytes& out, std::string* log = nullptr);
     // Recompiles in update() when the file changes; an error keeps the previous shader
     void watchSurface(const std::string& file, SurfaceApply apply, SurfaceFailed failed);
+    // Project particle shaders (<name>.particle.hlsl, MkRender shaders/ParticleSurface.hlsli): one pixel shader. Like the two above
+    using ParticleApply = std::function<bool(const std::string& ps)>;
+    bool compileParticle(const std::string& file, std::string& ps, std::string* log = nullptr);
+    void watchParticle(const std::string& file, ParticleApply apply);
     // Counts per lighting model of the file's last successful compile. false = none yet
     bool surfaceCounts(const std::string& file, ShaderCounts (&out)[kSurfaceVariants]) const;
     // Every frame, outside a frame. Checks file times every 0.5 s, and compiles in a process without waiting
@@ -55,6 +59,9 @@ private:
 
 // The .mksurf container (render/SurfaceCook.h): [0] = DXIL, [1] = SPIR-V, with the file's //@param and //@vertex lines
 std::string writeCookedSurface(const std::string& params, const ShaderReloader::SurfaceBytes (&code)[2]);
+// The .mkpart container: the pixel shader as [0] = DXIL, [1] = SPIR-V
+std::string writeCookedParticle(const std::string (&code)[2]);
+bool readCookedParticle(const std::string& bytes, bool spirv, std::string& ps);
 bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params, ShaderReloader::SurfaceBytes& out);
 
 } // namespace mealkit::render
