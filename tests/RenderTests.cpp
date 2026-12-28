@@ -231,6 +231,35 @@ TEST_CASE(render, scene_point_lights) {
     TEST_CHECK(std::abs(lights[0].color.x - 2.0f) < 1e-5f);
     TEST_CHECK(std::abs(render::srgbToLinear(Color::rgb(188, 188, 188)).x - 0.5f) < 0.01f);
 }
+
+// Post areas: scene object → the frame of a camera inside, on the fading edge and outside; only the groups switched on change
+TEST_CASE(render, scene_post_areas) {
+    const reflect::TypeInfo* type = scene::findType(scene::kTypePostArea, nullptr);
+    TEST_CHECK(type && type->field("useFog") && (type->flags & reflect::kObjectCosmetic) && (type->flags & reflect::kObjectArea));
+    scene::Scene s;
+    render::FrameParams plain;
+    plain.fogDensity = 0.01f;
+    plain.post.exposure = 1.0f;
+    plain.post.vignette = 0.3f;
+    render::FrameParams none = plain;
+    render::applyPostAreas(s, none);
+    TEST_CHECK(none.fogDensity == 0.01f && none.post.exposure == 1.0f);
+
+    scene::Entity& cave = s.add(scene::kTypePostArea, "Cave");
+    cave.position = {100, 0, 0};
+    cave.scale = {10, 10, 10};
+    cave.fields = {{"blend", "4"}, {"useExposure", "true"}, {"exposure", "3"}, {"useFog", "true"}, {"fogDensity", "0.05"}, {"vignette", "0.9"}};
+    const auto at = [&](f32 x) {
+        render::FrameParams frame = plain;
+        frame.cameraPos = {x, 0, 0};
+        render::applyPostAreas(s, frame);
+        return frame;
+    };
+    TEST_CHECK(at(100).post.exposure == 3.0f && at(100).fogDensity == 0.05f);
+    TEST_CHECK(at(100).post.vignette == 0.3f); // its group is off
+    TEST_CHECK(std::abs(at(107).post.exposure - 2.0f) < 1e-4f); // halfway through the 4 m outside the box
+    TEST_CHECK(at(0).post.exposure == 1.0f && at(0).fogDensity == 0.01f);
+}
 #endif
 
 #if MEALKIT_TEST_UI

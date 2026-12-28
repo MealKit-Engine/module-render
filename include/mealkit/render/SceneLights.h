@@ -1,12 +1,18 @@
 #pragma once
 
 #include "mealkit/render/Renderer.h"
+#include "mealkit/render/Sprites.h"
 #include "mealkit/scene/Scene.h"
 
+#include <mkrender/PostArea.h>
+
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 // Scene point light objects (scene::kTypePointLight) → render::PointLight (world coordinates, both hierarchical and flattened scenes).
-// Shared by the editor and the game view. Appends to out (brief lights from view-side effects are added after)
+// Shared by the editor and the game view. Appends to out (brief lights from view-side effects are added after).
+// Post area objects (scene::kTypePostArea) change the frame for the camera's place: applyPostAreas
 namespace mealkit::render {
 
 inline Vec3 srgbToLinear(Color c) {
@@ -17,7 +23,8 @@ inline Vec3 srgbToLinear(Color c) {
     return {ch(c.value), ch(c.value >> 8), ch(c.value >> 16)};
 }
 
-inline void addSceneLights(const scene::Scene& scene, std::vector<PointLight>& out) {
+// pictures loads the cookies of spot lights (outside a frame, like SpriteTextures::get). Without it they shine without their cookie
+inline void addSceneLights(const scene::Scene& scene, std::vector<PointLight>& out, SpriteTextures* pictures = nullptr) {
     for (const scene::Entity& e : scene.entities) {
         if (!e.is(scene::kTypePointLight)) continue;
         const scene::PointLightFields f = scene::readObject<scene::PointLightFields>(e);
@@ -31,9 +38,50 @@ inline void addSceneLights(const scene::Scene& scene, std::vector<PointLight>& o
             light.direction = rotate(t.rotation, Vec3{0.0f, 0.0f, 1.0f});
             light.outerAngle = outer;
             light.innerAngle = outer * (1.0f - std::clamp(f.spotSoftness, 0.0f, 1.0f));
+            if (pictures && !f.cookie.empty()) light.cookie = pictures->get(f.cookie).index;
         }
         out.push_back(light);
     }
+}
+
+inline PostArea postArea(const scene::Scene& scene, const scene::Entity& e) {
+    const scene::PostAreaFields f = scene::readObject<scene::PostAreaFields>(e);
+    const scene::Transform t = scene::worldTransform(scene, e);
+    PostArea a;
+    a.center = t.position;
+    a.rotation = t.rotation;
+    a.halfSize = Vec3{std::abs(t.scale.x), std::abs(t.scale.y), std::abs(t.scale.z)} * 0.5f;
+    a.blend = std::max(f.blend, 0.0f);
+    a.priority = f.priority;
+    a.exposure = f.useExposure;
+    a.post.exposure = f.exposure;
+    a.bloom = f.useBloom;
+    a.post.bloomIntensity = f.bloomIntensity;
+    a.post.bloomThreshold = f.bloomThreshold;
+    a.post.bloomTint = srgbToLinear(f.bloomTint);
+    a.lens = f.useLens;
+    a.post.vignette = f.vignette;
+    a.post.vignetteSmoothness = f.vignetteSmoothness;
+    a.post.grain = f.grain;
+    a.post.chromaticAberration = f.chromaticAberration;
+    a.fog = f.useFog;
+    a.fogColor = srgbToLinear(f.fogColor);
+    a.fogDensity = f.fogDensity;
+    a.heightFog = f.useHeightFog;
+    a.heightFogDensity = f.heightFogDensity;
+    a.heightFogBase = f.heightFogBase;
+    a.heightFogFalloff = f.heightFogFalloff;
+    a.heightFogMaxOpacity = f.heightFogMaxOpacity;
+    return a;
+}
+
+// Moves the frame's exposure, bloom, lens effects and fog towards those of the areas the camera is in or near. Call it once a frame, after
+// frame.cameraPos and the environment (fog, post, heightFog) are set. A scene without areas leaves the frame as it is
+inline void applyPostAreas(const scene::Scene& scene, FrameParams& frame) {
+    std::vector<PostArea> areas; // no allocation without areas
+    for (const scene::Entity& e : scene.entities)
+        if (e.is(scene::kTypePostArea)) areas.push_back(postArea(scene, e));
+    if (!areas.empty()) mkrender::applyPostAreas(frame, areas);
 }
 
 } // namespace mealkit::render
