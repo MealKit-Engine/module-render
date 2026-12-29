@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mealkit/asset/Deform.h"
 #include "mealkit/asset/ModelCache.h"
 #include "mealkit/render/DrawList.h"
 #include "mealkit/render/Renderer.h"
@@ -35,6 +36,15 @@ private:
 // at seconds (rest pose if no or empty clip). mesh is the ModelCache::pickLod result (lods[0] for skinned models)
 void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const InstanceData& instance, const std::string& anim = {},
               f64 seconds = 0.0);
+// The same with its shape keys (from the clip) and cloth moving: deforms is the scene view's (asset/Deform.h), key the entity. The overload above
+// shows the clip's shape keys and holds cloth still
+void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const InstanceData& instance, const std::string& anim, f64 seconds,
+              asset::DeformStates& deforms, u64 key);
+// One model with a palette the game made (animPose, skinPalette): weights per morph target (asset::animMorphs, setMorph; null: rest weights).
+// palette and prevPalette (last frame's, for motion blur) are ignored without a skeleton. floor: world height the cloth doesn't fall below
+void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
+                 const std::vector<f32>* weights, asset::DeformState& state, f64 seconds, Vec3 wind, const std::vector<BoneMatrix>* prevPalette = nullptr,
+                 f32 floor = -1e30f);
 
 // Terrain chunks with LOD by distance (instance at the box center, culled per chunk by the draw list). Builds stale meshes first (outside a frame)
 void addTerrain(DrawList& out, asset::ModelCache& models, asset::Terrain& terrain, Vec3 center, Vec3 size, u32 color, u32 flags, Vec3 eye);

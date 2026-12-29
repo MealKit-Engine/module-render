@@ -43,5 +43,6 @@ using mealkit::asset::MeshData;
 using mealkit::asset::MeshId;
 using mealkit::asset::SkinWeights;
 using mealkit::asset::Vertex;
+using mealkit::asset::VertexOffset;
 
 } // namespace mkrender

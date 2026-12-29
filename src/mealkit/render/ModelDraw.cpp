@@ -59,24 +59,75 @@ u32 ModelUploader::createLut(const std::string& file, std::string& error) {
     return m_renderer.createLut(rgb.data());
 }
 
+namespace {
+
+// Palette and clip weights of a scene model's anim field ("<clip> [seconds offset]")
+void sceneAnim(const asset::Model& model, const std::string& anim, f64 seconds, std::vector<BoneMatrix>& palette, std::vector<f32>& weights) {
+    const size_t space = anim.find(' ');
+    const asset::AnimationClip* clip = anim.empty() ? nullptr : asset::findClip(model.clips, anim.substr(0, space));
+    const f64 offset = space == std::string::npos ? 0.0 : std::atof(anim.c_str() + space + 1);
+    const f32 at = static_cast<f32>(std::fmod(seconds + offset, 4096.0));
+    weights.clear();
+    if (clip) asset::sampleMorphs(*clip, static_cast<u32>(model.morphs.size()), at, true, weights);
+    if (weights.empty()) asset::restMorphs(model.morphs, weights);
+    palette.clear();
+    if (!model.skinned()) return;
+    thread_local std::vector<asset::JointPose> pose;
+    if (clip) asset::samplePose(model.skeleton, *clip, at, true, pose);
+    else asset::restPose(model.skeleton, pose);
+    asset::skinPalette(model.skeleton, pose, palette);
+}
+
+thread_local std::vector<BoneMatrix> gPalette;
+thread_local std::vector<f32> gWeights;
+
+} // namespace
+
+void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
+                 const std::vector<f32>* weights, asset::DeformState& state, f64 seconds, Vec3 wind, const std::vector<BoneMatrix>* prevPalette, f32 floor) {
+    asset::DeformInput in;
+    in.palette = &palette;
+    in.weights = weights;
+    in.position = instance.position;
+    in.rotation = instance.rotation;
+    in.scale = instance.scale;
+    in.seconds = seconds;
+    in.wind = wind;
+    in.floor = floor;
+    const bool moved = asset::deform(model, state, in);
+    const bool skinned = model.skinned() && !palette.empty();
+    out.addSkinned(model.lods[0], instance, skinned ? palette.data() : nullptr, skinned ? static_cast<u32>(palette.size()) : 0u,
+                   skinned && prevPalette && prevPalette->size() == palette.size() ? prevPalette->data() : nullptr, moved ? state.offsets.data() : nullptr,
+                   moved ? static_cast<u32>(state.offsets.size()) : 0u, moved && state.hadPrevious ? state.previous.data() : nullptr);
+}
+
 void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const InstanceData& instance, const std::string& anim, f64 seconds) {
     if (mesh == kNoMesh) return; // pickLod: below the cull size
-    if (!model.skinned()) {
+    if (!model.skinned() && !model.deforms()) {
         out.add(mesh, instance);
         return;
     }
-    thread_local std::vector<asset::JointPose> pose;
-    thread_local std::vector<BoneMatrix> palette;
-    const size_t space = anim.find(' ');
-    const asset::AnimationClip* clip = anim.empty() ? nullptr : asset::findClip(model.clips, anim.substr(0, space));
-    if (clip) {
-        const f64 offset = space == std::string::npos ? 0.0 : std::atof(anim.c_str() + space + 1);
-        asset::samplePose(model.skeleton, *clip, static_cast<f32>(std::fmod(seconds + offset, 4096.0)), true, pose);
-    } else {
-        asset::restPose(model.skeleton, pose);
+    sceneAnim(model, anim, seconds, gPalette, gWeights);
+    thread_local std::vector<VertexOffset> offsets; // shape keys without a state: no velocity, cloth as modeled
+    offsets.clear();
+    for (size_t i = 0; i < model.morphs.size(); ++i) {
+        if (std::fabs(gWeights[i]) < 1e-4f) continue;
+        offsets.resize(model.movedVertices);
+        for (const asset::MorphDelta& d : model.morphs[i].deltas) {
+            offsets[d.vertex].position += d.position * gWeights[i];
+            offsets[d.vertex].normal += d.normal * gWeights[i];
+        }
     }
-    asset::skinPalette(model.skeleton, pose, palette);
-    out.addSkinned(model.lods[0], instance, palette.data(), static_cast<u32>(palette.size()));
+    out.addSkinned(model.lods[0], instance, gPalette.data(), static_cast<u32>(gPalette.size()), nullptr, offsets.empty() ? nullptr : offsets.data(),
+                   static_cast<u32>(offsets.size()));
+}
+
+void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const InstanceData& instance, const std::string& anim, f64 seconds,
+              asset::DeformStates& deforms, u64 key) {
+    if (mesh == kNoMesh) return;
+    if (!model.deforms()) return addModel(out, model, mesh, instance, anim, seconds);
+    sceneAnim(model, anim, seconds, gPalette, gWeights);
+    addDeformed(out, model, instance, gPalette, &gWeights, deforms.at(key), deforms.seconds(), deforms.wind());
 }
 
 void addTerrain(DrawList& out, asset::ModelCache& models, asset::Terrain& t, Vec3 center, Vec3 size, u32 color, u32 flags, Vec3 eye) {

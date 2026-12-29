@@ -12,5 +12,6 @@ using asset::MeshData;
 using asset::packHalf2;
 using asset::SkinWeights;
 using asset::Vertex;
+using asset::VertexOffset;
 
 } // namespace mealkit::render

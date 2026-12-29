@@ -35,6 +35,9 @@ struct RendererDesc {
     std::string pipelineCache; // rhi::DeviceDesc::pipelineCache (user folder; empty = off)
 };
 
+// Where the last requestPhoto is: Saving until its file is written
+enum class PhotoState : u8 { None, Saving, Saved, Failed };
+
 class ShaderReloader;
 
 // mkrender::Renderer with the engine's services. Everything else (meshes, frames, post, UI ...) is the library's API
@@ -52,6 +55,11 @@ public:
     // Saves the back buffer as a PNG at the next endFrame
     void requestCapture(const char* pngPath);
     using mkrender::Renderer::requestCapture;
+    // Photo (mkrender::Renderer::requestPhoto): the next frame's view (FrameParams::viewport) at scale times its size, without UI, as a PNG.
+    // Written on a job worker; shutdown waits for it
+    void requestPhoto(const std::string& pngPath, u32 scale);
+    using mkrender::Renderer::requestPhoto;
+    PhotoState photoState() const;
     // The engine's Image (platform/Image.h) for the toon ramp and offscreen captures; converted to mkrender::Image
     void setToonRamp(const mealkit::Image* ramp);
     void captureTarget(rhi::RenderTarget target, mealkit::Image* out);
@@ -99,6 +107,8 @@ private:
     std::unordered_map<std::string, u32> m_surfaces; // file -> mkrender surface id
     std::unordered_map<std::string, u32> m_particleShaders; // file -> mkrender id
     std::string m_capturePath;
+    struct Photo;
+    std::unique_ptr<Photo> m_photo;
     mkrender::Image m_targetCapture;
     mealkit::Image* m_targetOut = nullptr;
     bool m_jobs = false;
