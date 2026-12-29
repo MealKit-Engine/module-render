@@ -107,10 +107,32 @@ bool readCookedSurface(const std::string& bytes, bool spirv, std::string& params
 
 namespace {
 constexpr f64 kCheckSeconds = 0.5;         // interval for checking file times
+constexpr f64 kFindSeconds = 2.0;          // interval for looking for a missing DXC
 const char* const kProfiles[2] = {"vs_6_6", "ps_6_6"}; // same as mkrender_shader in MkRender's CMakeLists.txt
 } // namespace
 
 namespace {
+struct ShaderTools {
+    std::string dxc, sourceDir, outDir;
+};
+// Where the build had them, else where an engine installed from a package finds them: the build machine's folders don't exist there. The
+// shaders come with the engine, and DXC lands in the tool cache (cmake/Dxc.cmake) with the first game code build. false = no compiler yet
+bool findShaderTools(ShaderTools& out) {
+    out = {MEALKIT_SHADER_DXC_PATH, MEALKIT_SHADER_SOURCE_DIR, MEALKIT_SHADER_HOT_DIR};
+    if (!directoryExists(out.sourceDir)) {
+        out.sourceDir = nativePath(executableDirectory() + "/../../../../third_party/mkrender/shaders"); // <engine>/build/<os>/<Config>/bin
+        out.outDir = nativePath(userDataDirectory() + "/MealKit/shader-hot");
+    }
+    if (!fileExists(out.dxc)) {
+        std::string built = out.dxc;
+        std::replace(built.begin(), built.end(), '\\', '/');
+        const size_t cache = built.rfind("/MealKit/tools/");
+        if (cache == std::string::npos) return false;
+        out.dxc = nativePath(userDataDirectory() + built.substr(cache));
+    }
+    return fileExists(out.dxc) && directoryExists(out.sourceDir) && createDirectories(out.outDir);
+}
+
 // Compiled surface shaders kept on disk, so opening a project doesn't run DXC again. The name is a hash of everything that
 // goes into the compile: the compiler, the options, the wrapper and the contents of every file it includes
 constexpr u32 kCacheMagic = 0x3143534Du; // "MSC1"
@@ -282,11 +304,12 @@ bool compileVariants(const std::string& dxc, const std::string& sourceDir, const
 } // namespace
 
 bool cookSurfaceShader(const std::string& file, std::string& out, std::string& error) {
-    const std::string outDir = MEALKIT_SHADER_HOT_DIR, dxc = MEALKIT_SHADER_DXC_PATH, sourceDir = MEALKIT_SHADER_SOURCE_DIR;
-    if (!directoryExists(sourceDir) || !fileExists(dxc) || !createDirectories(outDir)) {
-        error = "surface shaders need DXC and the engine's shader folder (build the engine on this PC)";
+    ShaderTools tools;
+    if (!findShaderTools(tools)) {
+        error = "surface shaders need the shader compiler, which the first build of a game downloads";
         return false;
     }
+    const auto& [dxc, sourceDir, outDir] = tools;
     ShaderReloader::SurfaceBytes code[2];
     for (u32 f = 0; f < 2; ++f)
         if (!compileVariants(dxc, sourceDir, outDir, file, kCookFlags[f], code[f])) {
@@ -304,11 +327,12 @@ bool cookSurfaceShader(const std::string& file, std::string& out, std::string& e
 }
 
 bool cookParticleShader(const std::string& file, std::string& out, std::string& error) {
-    const std::string outDir = MEALKIT_SHADER_HOT_DIR, dxc = MEALKIT_SHADER_DXC_PATH, sourceDir = MEALKIT_SHADER_SOURCE_DIR;
-    if (!directoryExists(sourceDir) || !fileExists(dxc) || !createDirectories(outDir)) {
-        error = "particle shaders need DXC and the engine's shader folder (build the engine on this PC)";
+    ShaderTools tools;
+    if (!findShaderTools(tools)) {
+        error = "particle shaders need the shader compiler, which the first build of a game downloads";
         return false;
     }
+    const auto& [dxc, sourceDir, outDir] = tools;
     std::string code[2];
     for (u32 f = 0; f < 2; ++f)
         if (!compileParticleFile(dxc, sourceDir, outDir, file, kCookFlags[f], code[f])) {
@@ -344,9 +368,7 @@ struct ShaderReloader::Impl {
     std::map<std::string, std::array<ShaderCounts, kSurfaceVariants>> counts; // by file
     unsigned long long surfaceIncludeTime = 0;
     std::vector<Program> programs;
-    std::string sourceDir = MEALKIT_SHADER_SOURCE_DIR;
-    std::string outDir = MEALKIT_SHADER_HOT_DIR;
-    std::string dxc = MEALKIT_SHADER_DXC_PATH;
+    std::string sourceDir, outDir, dxc;
     bool enabled = false;
     unsigned long long includeTime = 0;
     f64 nextCheck = 0.0;
@@ -358,6 +380,14 @@ struct ShaderReloader::Impl {
     u32 stage = 0; // 0 = VS, 1 = PS
     bool busy = false;
 
+    void find() {
+        ShaderTools tools;
+        enabled = findShaderTools(tools);
+        dxc = tools.dxc;
+        sourceDir = tools.sourceDir;
+        outDir = tools.outDir;
+        if (enabled) includeTime = fileWriteTime(source("Bindless.hlsli"));
+    }
     std::string source(const std::string& file) const { return sourceDir + "/" + file; }
     // A different file name per variant (lighting model) of the same file
     std::string binary(size_t program, u32 s) const {
@@ -397,14 +427,12 @@ struct ShaderReloader::Impl {
     }
 };
 
-ShaderReloader::ShaderReloader() : m(std::make_unique<Impl>()) {
-    m->enabled = directoryExists(m->sourceDir) && fileExists(m->dxc) && createDirectories(m->outDir);
-    if (m->enabled) m->includeTime = fileWriteTime(m->source("Bindless.hlsli"));
-}
+ShaderReloader::ShaderReloader() : m(std::make_unique<Impl>()) { m->find(); }
 
 ShaderReloader::~ShaderReloader() = default;
 
 bool ShaderReloader::enabled() const { return m->enabled; }
+bool ShaderReloader::waiting() const { return !m->enabled; }
 
 void ShaderReloader::add(const char* file, Apply apply, const char* vsEntry, const char* psEntry, const char* defines) {
     if (!m->enabled) return;
@@ -449,7 +477,13 @@ void ShaderReloader::watchParticle(const std::string& file, ParticleApply apply)
 }
 
 void ShaderReloader::update() {
-    if (!m->enabled) return;
+    if (!m->enabled) { // the first game code build may bring the compiler while the editor runs
+        const f64 now = nowSeconds();
+        if (now < m->nextCheck) return;
+        m->nextCheck = now + kFindSeconds;
+        m->find();
+        return;
+    }
     if (m->busy) {
         if (m->process.poll(m->output)) return; // still compiling
         m->busy = false;
@@ -518,6 +552,7 @@ struct ShaderReloader::Impl {};
 ShaderReloader::ShaderReloader() = default;
 ShaderReloader::~ShaderReloader() = default;
 bool ShaderReloader::enabled() const { return false; }
+bool ShaderReloader::waiting() const { return false; }
 void ShaderReloader::add(const char*, Apply, const char*, const char*, const char*) {}
 bool ShaderReloader::compileSurface(const std::string&, SurfaceBytes&, std::string*) { return false; }
 void ShaderReloader::watchSurface(const std::string&, SurfaceApply, SurfaceFailed) {}
