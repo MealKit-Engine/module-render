@@ -11,6 +11,7 @@
 #include "mealkit/core/Memory.h"
 #include "mealkit/core/Random.h"
 #include "mealkit/render/SceneDecals.h"
+#include "mealkit/render/SceneDraw.h"
 #include "mealkit/render/SurfaceParams.h"
 #if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
 #include "mealkit/platform/ProcessPool.h"
@@ -243,6 +244,53 @@ TEST_CASE(render, scene_point_lights) {
     lights.clear();
     render::addSceneLights(s, lights);
     TEST_CHECK(lights.size() == 1 && lights[0].areaWidth == 0.0f && lights[0].outerAngle > 0.0f);
+}
+
+// Scene drawing sorted once: what is drawn, in scene order, where moved objects are, and that they are back the next frame
+namespace {
+struct CountingGpu final : asset::ModelGpu {
+    u32 meshes = 0;
+    asset::MeshId createMesh(const asset::MeshData&) override { return static_cast<asset::MeshId>(meshes++); }
+    void replaceMesh(asset::MeshId, const asset::MeshData&) override {}
+    u32 createMaterial(const asset::MaterialData&) override { return 0; }
+    u32 createTexture(const asset::CompressedTexture&) override { return asset::kNoTexture; }
+    asset::TextureCompressor textureCompressor() const override { return nullptr; }
+    u32 createEnvironment(const std::string&, std::string&) override { return 0; }
+    u32 createProbe(const std::string&, std::string&) override { return 0; }
+    u32 createLut(const std::string&, std::string&) override { return 0; }
+};
+} // namespace
+
+TEST_CASE(render, scene_draw) {
+    CountingGpu gpu;
+    asset::ModelCache models;
+    models.setGpu(&gpu);
+    scene::Scene s;
+    s.add(scene::kTypeSolid, "Floor").position = {1, 0, 0};
+    s.add(scene::kTypePointLight, "Lamp");
+    s.add(scene::kTypeSolid, "Door").position = {2, 0, 0};
+    s.add(scene::kTypeDecoration, "Bush").position = {3, 0, 0};
+    const u32 floorId = s.entities[0].id;
+    render::SceneDraw draw;
+    draw.load(s, nullptr, [](const scene::Entity& e) { return e.name == "Door"; });
+    TEST_CHECK(draw.undrawn().entities.size() == 1 && draw.undrawn().entities[0].name == "Lamp");
+    const render::FrameParams frame;
+    render::DrawList list;
+    const auto xs = [&] {
+        std::vector<f32> out;
+        for (const render::InstanceData& i : list.buckets()[models.boxMesh()]) out.push_back(i.position.x);
+        list.clear();
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    draw.draw(models, frame, 0.0, list);
+    TEST_CHECK(xs() == (std::vector<f32>{1, 2, 3}));
+    const std::vector<render::SceneDraw::Moved> moved{{floorId, {7, 0, 0}, {}}, {floorId, {8, 0, 0}, {}}, {999, {}, {}}}; // the last one isn't in the scene
+    draw.draw(models, frame, 0.0, list, {.ownedByGame = false, .moved = &moved});
+    TEST_CHECK(xs() == (std::vector<f32>{3, 8}));
+    draw.draw(models, frame, 0.0, list);
+    TEST_CHECK(xs() == (std::vector<f32>{1, 2, 3}));
+    TEST_CHECK(render::SceneDraw::poseRate(0.5f, true) == 0.0f && render::SceneDraw::poseRate(0.01f, true) == 15.0f && render::SceneDraw::poseRate(0.5f, false) == 10.0f);
 }
 
 // Decals: a built-in area kind; what it draws needs a renderer, so only the kind and the switch for Renderer::setDecals are checked here
