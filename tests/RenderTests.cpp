@@ -10,6 +10,7 @@
 #include "mealkit/core/Log.h"
 #include "mealkit/core/Memory.h"
 #include "mealkit/core/Random.h"
+#include "mealkit/render/SceneDecals.h"
 #include "mealkit/render/SurfaceParams.h"
 #if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
 #include "mealkit/platform/ProcessPool.h"
@@ -242,6 +243,17 @@ TEST_CASE(render, scene_point_lights) {
     lights.clear();
     render::addSceneLights(s, lights);
     TEST_CHECK(lights.size() == 1 && lights[0].areaWidth == 0.0f && lights[0].outerAngle > 0.0f);
+}
+
+// Decals: a built-in area kind; what it draws needs a renderer, so only the kind and the switch for Renderer::setDecals are checked here
+TEST_CASE(render, scene_decals) {
+    const reflect::TypeInfo* type = scene::findType(scene::kTypeDecal, nullptr);
+    TEST_CHECK(type && type->field("image") && type->field("fadeDistance") && (type->flags & reflect::kObjectCosmetic) && (type->flags & reflect::kObjectArea));
+    scene::Scene s;
+    s.add(scene::kTypeSolid, "Floor");
+    TEST_CHECK(!render::hasDecals(s));
+    s.add(scene::kTypeDecal, "Scorch");
+    TEST_CHECK(render::hasDecals(s));
 }
 
 // Post areas: scene object → the frame of a camera inside, on the fading edge and outside; only the groups switched on change
