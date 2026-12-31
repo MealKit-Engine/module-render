@@ -96,6 +96,17 @@ inline PostArea postArea(const scene::Scene& scene, const scene::Entity& e) {
     return a;
 }
 
+// Global illumination volumes (scene::kTypeGiVolume): the frame gets the one for the camera's place. applyPostAreas calls it
+inline void applyGiVolumes(const scene::Scene& scene, FrameParams& frame) {
+    std::vector<mkrender::GiVolume> volumes; // no allocation without volumes
+    for (const scene::Entity& e : scene.entities) {
+        if (!e.is(scene::kTypeGiVolume)) continue;
+        const scene::Transform t = scene::worldTransform(scene, e);
+        volumes.push_back({t.position, Vec3{std::abs(t.scale.x), std::abs(t.scale.y), std::abs(t.scale.z)} * 0.5f, scene::readObject<scene::GiVolumeFields>(e).intensity});
+    }
+    if (!volumes.empty()) mkrender::applyGiVolumes(frame, volumes);
+}
+
 // Moves the frame's exposure, bloom, lens effects and fog towards those of the areas the camera is in or near. Call it once a frame, after
 // frame.cameraPos and the environment (fog, post, heightFog) are set. A scene without areas leaves the frame as it is
 inline void applyPostAreas(const scene::Scene& scene, FrameParams& frame) {
@@ -103,6 +114,7 @@ inline void applyPostAreas(const scene::Scene& scene, FrameParams& frame) {
     for (const scene::Entity& e : scene.entities)
         if (e.is(scene::kTypePostArea)) areas.push_back(postArea(scene, e));
     if (!areas.empty()) mkrender::applyPostAreas(frame, areas);
+    applyGiVolumes(scene, frame);
 }
 
 } // namespace mealkit::render
