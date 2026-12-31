@@ -170,6 +170,7 @@ void addScatter(DrawList& out, asset::ModelCache& models, const scene::Entity& l
     if (s.items.empty()) return;
     if (!s.grouped) asset::groupScatter(s);
     const asset::Model* model = f.model.empty() ? nullptr : models.view(f.model); // streamed: the box below shows until it is ready
+    if (model) model = models.withMaterial(f.model, scene::materialField(layer));
     const MeshId box = model ? 0u : models.boxMesh();
     const f32 reach = f.drawDistance + asset::kScatterCellSize * 0.75f; // cell half diagonal
     for (const asset::ScatterCell& cell : s.cells) {
