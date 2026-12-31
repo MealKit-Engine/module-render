@@ -230,6 +230,18 @@ TEST_CASE(render, scene_point_lights) {
     TEST_CHECK(std::abs(lights[0].direction.z - 1.0f) < 1e-5f); // unrotated: along +z
     TEST_CHECK(std::abs(lights[0].color.x - 2.0f) < 1e-5f);
     TEST_CHECK(std::abs(render::srgbToLinear(Color::rgb(188, 188, 188)).x - 0.5f) < 0.01f);
+    // Both sizes: a rectangle, also with a spot angle left over. One size alone changes nothing
+    for (scene::Entity& e : s.entities)
+        if (e.name == "Lamp") e.fields = {{"range", "5"}, {"spotAngle", "30"}, {"areaWidth", "2"}, {"areaHeight", "0.5"}};
+    lights.clear();
+    render::addSceneLights(s, lights);
+    TEST_CHECK(lights.size() == 1 && lights[0].areaWidth == 2.0f && lights[0].areaHeight == 0.5f && lights[0].outerAngle == 0.0f);
+    TEST_CHECK(std::abs(lights[0].direction.z - 1.0f) < 1e-5f && std::abs(lights[0].areaRight.x - 1.0f) < 1e-5f);
+    for (scene::Entity& e : s.entities)
+        if (e.name == "Lamp") e.fields = {{"range", "5"}, {"spotAngle", "30"}, {"areaWidth", "2"}};
+    lights.clear();
+    render::addSceneLights(s, lights);
+    TEST_CHECK(lights.size() == 1 && lights[0].areaWidth == 0.0f && lights[0].outerAngle > 0.0f);
 }
 
 // Post areas: scene object → the frame of a camera inside, on the fading edge and outside; only the groups switched on change
