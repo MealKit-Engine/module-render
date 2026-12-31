@@ -110,7 +110,9 @@ u32 Renderer::surfaceShader(const std::string& file) {
         std::string bytes, declarations, error;
         if (backend == "webgpu" || !readTextFile(file + kCookedSurfaceSuffix, bytes) ||
             !readCookedSurface(bytes, backend == "vulkan", declarations, code) || !parseSurfaceParams(declarations, file, params, error)) {
-            MEALKIT_WARN("Surface shader %s: not cooked for this build, the material draws without it", file.c_str());
+            if (m_shaderReload && m_shaderReload->waiting() && fileExists(file))
+                MEALKIT_INFO("Surface shader %s: shows after the first game code build, which downloads the shader compiler", fileName(file).c_str());
+            else MEALKIT_WARN("Surface shader %s: not cooked for this build, the material draws without it", file.c_str());
             return 0;
         }
     }
@@ -149,7 +151,9 @@ u32 Renderer::particleShader(const std::string& file) {
         const std::string backend = mkrhi::backendName();
         std::string bytes;
         if (backend == "webgpu" || !readTextFile(file + kCookedParticleSuffix, bytes) || !readCookedParticle(bytes, backend == "vulkan", code)) {
-            MEALKIT_WARN("Particle shader %s: not found, or not cooked for this build", file.c_str());
+            if (m_shaderReload && m_shaderReload->waiting() && fileExists(file))
+                MEALKIT_INFO("Particle shader %s: shows after the first game code build, which downloads the shader compiler", fileName(file).c_str());
+            else MEALKIT_WARN("Particle shader %s: not found, or not cooked for this build", file.c_str());
             return 0;
         }
     }
@@ -240,7 +244,11 @@ u32 Renderer::surfaceTextureIndex(const std::string& assets, const std::string& 
 void Renderer::setMaterialSurfaceFile(u32 material, const std::string& file, const std::vector<asset::SurfaceValue>& values) {
     const u32 surface = surfaceShader(file);
     setMaterialSurface(material, surface);
-    if (!surface) return;
+    m_waitingSurfaces.erase(material);
+    if (!surface) {
+        if (m_shaderReload && m_shaderReload->waiting()) m_waitingSurfaces[material] = {0, file, values};
+        return;
+    }
     SurfaceMaterial& state = m_surfaceMaterials[material];
     state = {surface, file, values};
     applySurfaceValues(material, state);
@@ -282,6 +290,7 @@ void Renderer::shutdown() {
     m_surfaces.clear();
     m_surfaceParams.clear();
     m_surfaceMaterials.clear();
+    m_waitingSurfaces.clear();
     m_surfaceErrors.clear();
     m_surfaceTextures.clear();
     m_surfaceBaseline.clear();
@@ -293,8 +302,21 @@ void Renderer::shutdown() {
     }
 }
 
+// The compiler is there now: what had no shader for want of it is tried again
+void Renderer::shadersFound() {
+    std::erase_if(m_surfaces, [](const auto& s) { return s.second == 0; });
+    std::erase_if(m_particleShaders, [](const auto& s) { return s.second == 0; });
+    const auto waiting = std::move(m_waitingSurfaces);
+    m_waitingSurfaces.clear();
+    for (const auto& [material, state] : waiting) setMaterialSurfaceFile(material, state.file, state.values);
+}
+
 bool Renderer::beginFrame(const FrameParams& params) {
-    if (m_shaderReload) m_shaderReload->update(); // outside a frame (waits for the GPU when swapping pipelines)
+    if (m_shaderReload) {
+        const bool waited = m_shaderReload->waiting();
+        m_shaderReload->update(); // outside a frame (waits for the GPU when swapping pipelines)
+        if (waited && m_shaderReload->enabled()) shadersFound();
+    }
     return mkrender::Renderer::beginFrame(params);
 }
 

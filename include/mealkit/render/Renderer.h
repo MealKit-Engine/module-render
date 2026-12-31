@@ -94,6 +94,8 @@ private:
     static std::string passthroughSurface();
     static void readSurfaceParams(const std::string& file, std::vector<SurfaceParam>& out);
     void applySurfaceValues(u32 material, const SurfaceMaterial& state);
+    void shadersFound(); // see ShaderReloader::waiting
+    std::unordered_map<u32, SurfaceMaterial> m_waitingSurfaces; // by material
     // A parameter's texture: compressed from the PNG (cached by its time, so an edited file is read at the next load), or the
     // packed .mktex where the PNG isn't shipped. ~0u when there is neither
     u32 surfaceTextureIndex(const std::string& assets, const std::string& path, asset::TextureUsage usage);
