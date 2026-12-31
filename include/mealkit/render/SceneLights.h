@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mealkit/render/DrawList.h"
 #include "mealkit/render/Renderer.h"
 #include "mealkit/render/Sprites.h"
 #include "mealkit/scene/Scene.h"
@@ -12,6 +13,7 @@
 
 // Scene point light objects (scene::kTypePointLight) → render::PointLight (world coordinates, both hierarchical and flattened scenes).
 // Shared by the editor and the game view. Appends to out (brief lights from view-side effects are added after).
+// Occluder objects (scene::kTypeOccluder) → DrawList::addOccluder: addSceneOccluders
 // Post area objects (scene::kTypePostArea) change the frame for the camera's place: applyPostAreas
 namespace mealkit::render {
 
@@ -33,7 +35,12 @@ inline void addSceneLights(const scene::Scene& scene, std::vector<PointLight>& o
         PointLight light{t.position, f.range, srgbToLinear(f.color) * f.intensity};
         light.castShadow = f.castShadow;
         light.shadowSize = std::max(f.lightSize, 0.0f);
-        if (f.spotAngle > 0.0f) { // spot: the cone points along the object's +z, softness moves the inner angle
+        if (f.areaWidth > 0.0f && f.areaHeight > 0.0f) { // rectangle: faces the object's +z, the width along its x
+            light.direction = rotate(t.rotation, Vec3{0.0f, 0.0f, 1.0f});
+            light.areaRight = rotate(t.rotation, Vec3{1.0f, 0.0f, 0.0f});
+            light.areaWidth = f.areaWidth;
+            light.areaHeight = f.areaHeight;
+        } else if (f.spotAngle > 0.0f) { // spot: the cone points along the object's +z, softness moves the inner angle
             const f32 outer = std::min(f.spotAngle, 88.0f) * 0.01745329f;
             light.direction = rotate(t.rotation, Vec3{0.0f, 0.0f, 1.0f});
             light.outerAngle = outer;
@@ -41,6 +48,20 @@ inline void addSceneLights(const scene::Scene& scene, std::vector<PointLight>& o
             if (pictures && !f.cookie.empty()) light.cookie = pictures->get(f.cookie).index;
         }
         out.push_back(light);
+    }
+}
+
+// Occluder objects (scene::kTypeOccluder) -> boxes that hide what is wholly behind them from the camera (DrawList::addOccluder, main view only).
+// Call it with the scene's objects each time the list is filled; a scene without occluders costs one pass over its objects
+inline void addSceneOccluders(const scene::Scene& scene, DrawList& out) {
+    for (const scene::Entity& e : scene.entities) {
+        if (!e.is(scene::kTypeOccluder)) continue;
+        const scene::Transform t = scene::worldTransform(scene, e);
+        InstanceData box;
+        box.position = t.position;
+        box.rotation = t.rotation;
+        box.scale = t.scale;
+        out.addOccluder(box);
     }
 }
 
