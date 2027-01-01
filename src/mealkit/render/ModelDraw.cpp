@@ -1,5 +1,7 @@
 #include "mealkit/render/ModelDraw.h"
 
+#include <mkrender/Trail.h>
+
 #include "mealkit/asset/Animation.h"
 #include "mealkit/asset/Scatter.h"
 #include "mealkit/asset/Terrain.h"
@@ -86,13 +88,32 @@ void sceneAnim(const asset::Model& model, const std::string& anim, f64 seconds, 
     asset::skinPalette(model.skeleton, pose, palette);
 }
 
+void addTrails(DrawList& out, const asset::Model& model, const asset::AttachedState& state, f64 seconds) {
+    thread_local std::vector<TrailEdge> edges;
+    for (size_t i = 0; i < std::min(model.effects.size(), state.lines.size()); ++i) {
+        const asset::ImportEffect& line = model.effects[i].line;
+        const std::vector<asset::TrailPoint>& points = state.lines[i].points;
+        if (!line.trail() || points.size() < 2) continue;
+        edges.clear();
+        for (const asset::TrailPoint& p : points) edges.push_back({p.base, p.tip, static_cast<f32>(seconds - p.at), p.first});
+        TrailLook look;
+        look.seconds = line.seconds;
+        look.color = line.color;
+        look.colorEnd = line.colorEnd;
+        look.texture = state.lines[i].picture;
+        look.flags = line.add ? kLookAdditive : 0u;
+        addTrail(out, edges.data(), edges.size(), look);
+    }
+}
+
 thread_local std::vector<BoneMatrix> gPalette;
 thread_local std::vector<f32> gWeights;
 
 } // namespace
 
 void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
-                 const std::vector<f32>* weights, asset::DeformState& state, f64 seconds, Vec3 wind, const std::vector<BoneMatrix>* prevPalette, f32 floor) {
+                 const std::vector<f32>* weights, asset::DeformState& state, f64 seconds, Vec3 wind, const std::vector<BoneMatrix>* prevPalette, f32 floor,
+                 const asset::AnimInstance* anim) {
     asset::DeformInput in;
     in.palette = &palette;
     in.weights = weights;
@@ -102,7 +123,13 @@ void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& i
     in.seconds = seconds;
     in.wind = wind;
     in.floor = floor;
+    in.anim = anim;
     const bool moved = asset::deform(model, state, in);
+    addTrails(out, model, state.attached, seconds);
+    if (!model.skinned() && !model.movedVertices) { // a weapon: only effects at its attach points
+        out.add(model.lods[0], instance);
+        return;
+    }
     const bool skinned = model.skinned() && !palette.empty(), springs = !state.palette.empty(); // springs: their palettes, this frame's and the last one's
     const std::vector<BoneMatrix>& drawn = springs ? state.palette : palette;
     if (springs) prevPalette = state.hadPrevious ? &state.previousPalette : nullptr;
@@ -113,7 +140,7 @@ void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& i
 
 void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const InstanceData& instance, const std::string& anim, f64 seconds) {
     if (mesh == kNoMesh) return; // pickLod: below the cull size
-    if (!model.skinned() && !model.deforms()) {
+    if (!model.skinned() && !model.movedVertices) {
         out.add(mesh, instance);
         return;
     }
@@ -137,6 +164,16 @@ void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const Insta
     if (mesh == kNoMesh) return;
     if (!model.deforms()) return addModel(out, model, mesh, instance, anim, seconds);
     sceneAnim(model, anim, seconds, gPalette, gWeights);
+    if (!model.skinned() && !model.movedVertices) { // only effects at its attach points: drawn as ever, with its LODs
+        asset::DeformState& state = deforms.at(key);
+        asset::DeformInput in;
+        in.position = instance.position, in.rotation = instance.rotation, in.scale = instance.scale;
+        in.seconds = deforms.seconds();
+        asset::deform(model, state, in);
+        addTrails(out, model, state.attached, deforms.seconds());
+        out.add(mesh, instance);
+        return;
+    }
     addDeformed(out, model, instance, gPalette, &gWeights, deforms.at(key), deforms.seconds(), deforms.wind());
 }
 
