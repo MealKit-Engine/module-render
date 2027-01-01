@@ -242,7 +242,10 @@ void LookdevPanel::drawMaterials(render::Renderer& renderer) {
     const auto feature = [&](u32 bit, const std::string& text) {
         if (d.features & bit) features += (features.empty() ? "" : "\n") + text;
     };
-    feature(asset::kMaterialOutline, trf("Outline %.3f m", d.outlineWidth));
+    if (d.outlineWidthMode == asset::kOutlineScreen) feature(asset::kMaterialOutline, trf("Outline %.2f%% of the picture's height", d.outlineWidth * 100.0f));
+    else feature(asset::kMaterialOutline, trf("Outline %.3f m", d.outlineWidth));
+    feature(asset::kMaterialToon, trf("Toon, edge hardness %.2f", d.shadingToony));
+    feature(asset::kMaterialUnlit, tr("Unlit"));
     feature(asset::kMaterialWind, trf("Wind %.2f m", d.windStrength));
     feature(asset::kMaterialRim, trf("Rim %.2f", d.rimStrength));
     feature(asset::kMaterialDissolve, trf("Dissolve edge %.2f", d.dissolveEdge));

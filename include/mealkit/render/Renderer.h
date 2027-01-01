@@ -68,6 +68,9 @@ public:
     u32 surfaceShader(const std::string& file);
     // Draws the material with that file, its parameters set from the material's values (the file's defaults for the rest)
     void setMaterialSurfaceFile(u32 material, const std::string& file, const std::vector<asset::SurfaceValue>& values);
+    // A material's picture as a texture: compressed from the PNG (cached by its time, so an edited file is read at the next load), or the packed
+    // .mktex (cookedTexturePath) where the PNG isn't shipped. kNoTexture (warns) when there is neither. Outside a frame
+    u32 pictureTexture(const std::string& source, const std::string& packed, asset::TextureUsage usage);
     // The id of a project particle shader file (assets/shaders/<name>.particle.hlsl) for DrawList::addParticleLook, compiled on first use and reloaded
     // when it changes. 0 (particles without it): it doesn't compile, or it isn't cooked for this build. Outside a frame
     u32 particleShader(const std::string& file);
@@ -96,10 +99,7 @@ private:
     void applySurfaceValues(u32 material, const SurfaceMaterial& state);
     void shadersFound(); // see ShaderReloader::waiting
     std::unordered_map<u32, SurfaceMaterial> m_waitingSurfaces; // by material
-    // A parameter's texture: compressed from the PNG (cached by its time, so an edited file is read at the next load), or the
-    // packed .mktex where the PNG isn't shipped. ~0u when there is neither
-    u32 surfaceTextureIndex(const std::string& assets, const std::string& path, asset::TextureUsage usage);
-    std::map<std::string, std::pair<unsigned long long, u32>> m_surfaceTextures; // by packed name: file time, index
+    std::map<std::string, std::pair<unsigned long long, u32>> m_pictures; // pictureTexture, by packed name: file time, index
 
     std::unique_ptr<ShaderReloader> m_shaderReload;
     std::unordered_map<u32, std::vector<SurfaceParam>> m_surfaceParams; // by mkrender surface id

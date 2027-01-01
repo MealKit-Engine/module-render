@@ -4,6 +4,7 @@
 #include "mealkit/asset/Scatter.h"
 #include "mealkit/asset/Terrain.h"
 #include "mealkit/render/Environment.h"
+#include "mealkit/render/SurfaceParams.h"
 #include "mealkit/render/TextureCache.h"
 
 #include <algorithm>
@@ -30,6 +31,13 @@ u32 ModelUploader::createTexture(const asset::CompressedTexture& t) {
 }
 
 asset::TextureCompressor ModelUploader::textureCompressor() const { return &loadCompressedTexture; }
+
+// A material instance's picture: the file itself, or in a shipped game what the cook made of it
+u32 ModelUploader::pictureTexture(const std::string& path, asset::TextureUsage usage) {
+    const std::string cooked = cookedTexturePath(path, usage), source = asset::ModelCache::resolve(path), packed = asset::ModelCache::resolve(cooked);
+    return m_renderer.pictureTexture(source.empty() ? asset::ModelCache::assetsRoot() + "/" + path : source,
+                                     packed.empty() ? asset::ModelCache::assetsRoot() + "/" + cooked : packed, usage);
+}
 
 // Sky HDRI: read from the cache or bake and upload (render/Environment.cpp)
 u32 ModelUploader::createEnvironment(const std::string& file, std::string& error) {
