@@ -46,7 +46,7 @@ bool loadCompressedTexture(const void* encoded, size_t bytes, TextureUsage usage
     const std::string written = textureCacheFolder() + "/" + name;
     if (readCache(written, out) || readCache(executableDirectory() + "/cache/textures/" + name, out)) return true;
 
-#if MEALKIT_DEBUG_UI
+#if MEALKIT_ASSET_IMPORT
     int w = 0, h = 0, channels = 0;
     stbi_uc* pixels = stbi_load_from_memory(static_cast<const stbi_uc*>(encoded), static_cast<int>(bytes), &w, &h, &channels, 4);
     if (!pixels) {
