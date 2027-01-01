@@ -24,6 +24,7 @@ public:
     void setMaterialSurface(u32 material, const std::string& name, const std::vector<asset::SurfaceValue>& values) override; // <assets>/shaders/<name>.surface.hlsl
     u32 createTexture(const asset::CompressedTexture& texture) override;
     asset::TextureCompressor textureCompressor() const override;
+    u32 pictureTexture(const std::string& path, asset::TextureUsage usage) override;
     u32 createEnvironment(const std::string& file, std::string& error) override;
     u32 createProbe(const std::string& file, std::string& error) override;
     u32 createLut(const std::string& file, std::string& error) override;

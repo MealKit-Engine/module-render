@@ -219,22 +219,23 @@ void Renderer::applySurfaceValues(u32 material, const SurfaceMaterial& state) {
     f32 block[kSurfaceParamFloats];
     const std::string assets = parentDirectory(parentDirectory(state.file)); // <assets>/shaders/<name>.surface.hlsl
     packSurfaceParams(m_surfaceParams[state.surface], state.values, block,
-                      [this, &assets](const std::string& path, asset::TextureUsage usage) { return surfaceTextureIndex(assets, path, usage); });
+                      [this, &assets](const std::string& path, asset::TextureUsage usage) {
+                          return pictureTexture(assets + "/" + path, assets + "/" + cookedTexturePath(path, usage), usage);
+                      });
     setMaterialSurfaceParams(material, block);
 }
 
-u32 Renderer::surfaceTextureIndex(const std::string& assets, const std::string& path, asset::TextureUsage usage) {
-    const std::string source = assets + "/" + path, key = assets + "/" + cookedTexturePath(path, usage);
+u32 Renderer::pictureTexture(const std::string& source, const std::string& packed, asset::TextureUsage usage) {
     const bool exists = fileExists(source);
     const unsigned long long time = exists ? fileWriteTime(source) : 0;
-    if (const auto it = m_surfaceTextures.find(key); it != m_surfaceTextures.end() && it->second.first == time) return it->second.second;
-    u32& index = (m_surfaceTextures[key] = {time, ~0u}).second;
+    if (const auto it = m_pictures.find(packed); it != m_pictures.end() && it->second.first == time) return it->second.second;
+    u32& index = (m_pictures[packed] = {time, ~0u}).second;
     CompressedTexture texture;
     std::string bytes, error;
-    const bool loaded = exists ? readTextFile(source, bytes) && loadCompressedTexture(bytes.data(), bytes.size(), usage, texture, error)
-                               : readTextFile(key, bytes) && readCompressedTextureBytes(bytes, texture);
+    bool loaded = exists && readTextFile(source, bytes) && loadCompressedTexture(bytes.data(), bytes.size(), usage, texture, error);
+    if (!loaded) loaded = fileExists(packed) && readTextFile(packed, bytes) && readCompressedTextureBytes(bytes, texture); // a shipped game, also when the picture itself is packed for something else
     if (!loaded) {
-        MEALKIT_WARN("Surface texture %s: %s", path.c_str(), error.empty() ? "cannot read the file" : error.c_str());
+        MEALKIT_WARN("Material texture %s: %s", source.c_str(), error.empty() ? "cannot read the file" : error.c_str());
         return index;
     }
     index = createTexture({texture.width, texture.height, texture.mipLevels, textureFormat(texture.format), texture.data.data()});
@@ -292,7 +293,7 @@ void Renderer::shutdown() {
     m_surfaceMaterials.clear();
     m_waitingSurfaces.clear();
     m_surfaceErrors.clear();
-    m_surfaceTextures.clear();
+    m_pictures.clear();
     m_surfaceBaseline.clear();
     mkrender::Renderer::shutdown();
     m_shaderReload.reset();
