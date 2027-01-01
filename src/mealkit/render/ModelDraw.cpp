@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 
 namespace mealkit::render {
 
@@ -109,23 +110,48 @@ void addTrails(DrawList& out, const asset::Model& model, const asset::AttachedSt
 thread_local std::vector<BoneMatrix> gPalette;
 thread_local std::vector<f32> gWeights;
 
-} // namespace
+// What a held model is drawn with: the character's own view of the moment
+struct Moment {
+    f64 seconds = 0.0;
+    Vec3 wind;
+    f32 floor = -1e30f;
+    const asset::AnimInstance* anim = nullptr;
+};
+void drawDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
+                  const std::vector<f32>* weights, asset::DeformState& state, const Moment& now, const std::vector<BoneMatrix>* prevPalette);
 
-void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
-                 const std::vector<f32>* weights, asset::DeformState& state, f64 seconds, Vec3 wind, const std::vector<BoneMatrix>* prevPalette, f32 floor,
-                 const asset::AnimInstance* anim) {
+// The models at its attach points, in their rest pose, as big as the character is scaled. What they hold themselves is left out: a model may name itself
+void addHeld(DrawList& out, const asset::Model& model, asset::AttachedState& state, const InstanceData& holder, const Moment& now) {
+    for (size_t i = 0; i < std::min(model.effects.size(), state.lines.size()); ++i) {
+        asset::AttachedState::Line& line = state.lines[i];
+        if (!line.held) continue;
+        InstanceData instance{line.position, 0xFFFFFFFFu, line.rotation, holder.scale, holder.flags & ~kInstancePrev}; // in its own colors, flashing and dissolving along
+        if (!line.held->deforms() && !line.held->skinned()) {
+            out.add(line.held->lods[0], instance);
+            continue;
+        }
+        if (!line.deform) line.deform = std::make_shared<asset::DeformState>();
+        std::vector<asset::JointPose> pose;
+        std::vector<BoneMatrix> palette;
+        if (line.held->skinned()) asset::restPose(line.held->skeleton, pose), asset::skinPalette(line.held->skeleton, pose, palette);
+        drawDeformed(out, *line.held, instance, palette, nullptr, *line.deform, now, nullptr);
+    }
+}
+
+void drawDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
+                  const std::vector<f32>* weights, asset::DeformState& state, const Moment& now, const std::vector<BoneMatrix>* prevPalette) {
     asset::DeformInput in;
     in.palette = &palette;
     in.weights = weights;
     in.position = instance.position;
     in.rotation = instance.rotation;
     in.scale = instance.scale;
-    in.seconds = seconds;
-    in.wind = wind;
-    in.floor = floor;
-    in.anim = anim;
+    in.seconds = now.seconds;
+    in.wind = now.wind;
+    in.floor = now.floor;
+    in.anim = now.anim;
     const bool moved = asset::deform(model, state, in);
-    addTrails(out, model, state.attached, seconds);
+    addTrails(out, model, state.attached, now.seconds);
     if (!model.skinned() && !model.movedVertices) { // a weapon: only effects at its attach points
         out.add(model.lods[0], instance);
         return;
@@ -136,6 +162,16 @@ void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& i
     out.addSkinned(model.lods[0], instance, skinned ? drawn.data() : nullptr, skinned ? static_cast<u32>(drawn.size()) : 0u,
                    skinned && prevPalette && prevPalette->size() == drawn.size() ? prevPalette->data() : nullptr, moved ? state.offsets.data() : nullptr,
                    moved ? static_cast<u32>(state.offsets.size()) : 0u, moved && state.hadPrevious ? state.previous.data() : nullptr);
+}
+
+} // namespace
+
+void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
+                 const std::vector<f32>* weights, asset::DeformState& state, f64 seconds, Vec3 wind, const std::vector<BoneMatrix>* prevPalette, f32 floor,
+                 const asset::AnimInstance* anim) {
+    const Moment now{seconds, wind, floor, anim};
+    drawDeformed(out, model, instance, palette, weights, state, now, prevPalette);
+    addHeld(out, model, state.attached, instance, now);
 }
 
 void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const InstanceData& instance, const std::string& anim, f64 seconds) {
@@ -172,6 +208,7 @@ void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const Insta
         asset::deform(model, state, in);
         addTrails(out, model, state.attached, deforms.seconds());
         out.add(mesh, instance);
+        addHeld(out, model, state.attached, instance, {deforms.seconds(), deforms.wind()});
         return;
     }
     addDeformed(out, model, instance, gPalette, &gWeights, deforms.at(key), deforms.seconds(), deforms.wind());
