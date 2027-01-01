@@ -293,6 +293,18 @@ TEST_CASE(render, scene_draw) {
     TEST_CHECK(render::SceneDraw::poseRate(0.5f, true) == 0.0f && render::SceneDraw::poseRate(0.01f, true) == 15.0f && render::SceneDraw::poseRate(0.5f, false) == 10.0f);
 }
 
+TEST_CASE(render, post_neutral) {
+    asset::ModelCache models;
+    scene::PostFields fields;
+    const auto curve = [&](bool toneMapping, bool neutral) {
+        fields.toneMapping = toneMapping, fields.neutral = neutral;
+        const render::PostParams p = render::postParams(models, fields);
+        return (p.toneMapping ? 1 : 0) + (p.neutral ? 2 : 0);
+    };
+    TEST_CHECK(curve(true, false) == 1 && curve(false, false) == 0); // as before the field was there
+    TEST_CHECK(curve(false, true) == 3 && curve(true, true) == 1);   // neutral counts only without tone mapping
+}
+
 // Trails at attach points: drawn with the model, also for one without a skeleton, and not without a DeformState
 TEST_CASE(render, weapon_trails) {
     asset::Model sword;
