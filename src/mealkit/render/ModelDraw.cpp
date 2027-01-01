@@ -103,9 +103,11 @@ void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& i
     in.wind = wind;
     in.floor = floor;
     const bool moved = asset::deform(model, state, in);
-    const bool skinned = model.skinned() && !palette.empty();
-    out.addSkinned(model.lods[0], instance, skinned ? palette.data() : nullptr, skinned ? static_cast<u32>(palette.size()) : 0u,
-                   skinned && prevPalette && prevPalette->size() == palette.size() ? prevPalette->data() : nullptr, moved ? state.offsets.data() : nullptr,
+    const bool skinned = model.skinned() && !palette.empty(), springs = !state.palette.empty(); // springs: their palettes, this frame's and the last one's
+    const std::vector<BoneMatrix>& drawn = springs ? state.palette : palette;
+    if (springs) prevPalette = state.hadPrevious ? &state.previousPalette : nullptr;
+    out.addSkinned(model.lods[0], instance, skinned ? drawn.data() : nullptr, skinned ? static_cast<u32>(drawn.size()) : 0u,
+                   skinned && prevPalette && prevPalette->size() == drawn.size() ? prevPalette->data() : nullptr, moved ? state.offsets.data() : nullptr,
                    moved ? static_cast<u32>(state.offsets.size()) : 0u, moved && state.hadPrevious ? state.previous.data() : nullptr);
 }
 

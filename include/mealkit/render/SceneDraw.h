@@ -29,7 +29,7 @@ public:
     struct Options {
         bool ownedByGame = true;                // false: leaves out the objects load() was told the game draws itself (once the match runs)
         const std::vector<Moved>* moved = nullptr;
-        asset::DeformStates* deforms = nullptr; // cloth and shape keys that move (asset/Deform.h); null: shape keys only, cloth as modeled
+        asset::DeformStates* deforms = nullptr; // cloth, spring bones and shape keys that move (asset/Deform.h); null: shape keys only
     };
 
     // scene: flattened (scene::flattened). gameTypes: the game's object kinds. owned: objects the game draws itself during a match (doors, pickups)

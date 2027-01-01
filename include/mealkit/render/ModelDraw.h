@@ -37,12 +37,13 @@ private:
 // at seconds (rest pose if no or empty clip). mesh is the ModelCache::pickLod result (lods[0] for skinned models)
 void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const InstanceData& instance, const std::string& anim = {},
               f64 seconds = 0.0);
-// The same with its shape keys (from the clip) and cloth moving: deforms is the scene view's (asset/Deform.h), key the entity. The overload above
-// shows the clip's shape keys and holds cloth still
+// The same with its shape keys (from the clip), cloth and spring bones moving: deforms is the scene view's (asset/Deform.h), key the entity. The overload above
+// shows the clip's shape keys and holds the others still
 void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const InstanceData& instance, const std::string& anim, f64 seconds,
               asset::DeformStates& deforms, u64 key);
 // One model with a palette the game made (animPose, skinPalette): weights per morph target (asset::animMorphs, setMorph; null: rest weights).
-// palette and prevPalette (last frame's, for motion blur) are ignored without a skeleton. floor: world height the cloth doesn't fall below
+// palette and prevPalette (last frame's, for motion blur) are ignored without a skeleton. floor: world height the cloth doesn't fall below.
+// Spring bones (asset/SpringBone.h) turn the palette here; draw with this whenever model.deforms()
 void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
                  const std::vector<f32>* weights, asset::DeformState& state, f64 seconds, Vec3 wind, const std::vector<BoneMatrix>* prevPalette = nullptr,
                  f32 floor = -1e30f);
