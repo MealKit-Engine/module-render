@@ -44,7 +44,7 @@ void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const Insta
 // One model with a palette the game made (animPose, skinPalette): weights per morph target (asset::animMorphs, setMorph; null: rest weights).
 // palette and prevPalette (last frame's, for motion blur) are ignored without a skeleton. floor: world height the cloth doesn't fall below.
 // Spring bones (asset/SpringBone.h) turn the palette here; draw with this whenever model.deforms()
-// Also plays the model's effects and draws its trails (asset/Attached.h). anim: the character's animation states, whose events switch those with "on"
+// Also plays the model's effects and draws its trails and what it holds (asset/Attached.h). anim: the character's animation states, whose events switch those with "on"
 void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
                  const std::vector<f32>* weights, asset::DeformState& state, f64 seconds, Vec3 wind, const std::vector<BoneMatrix>* prevPalette = nullptr,
                  f32 floor = -1e30f, const asset::AnimInstance* anim = nullptr);

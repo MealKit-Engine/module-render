@@ -10,6 +10,7 @@
 #include "mealkit/core/Log.h"
 #include "mealkit/core/Memory.h"
 #include "mealkit/core/Random.h"
+#include "mealkit/asset/AnimStates.h"
 #include "mealkit/render/SceneDecals.h"
 #include "mealkit/render/SceneDraw.h"
 #include "mealkit/render/SurfaceParams.h"
@@ -336,6 +337,71 @@ TEST_CASE(render, weapon_trails) {
     list.clear();
     render::addModel(list, sword, 3, {});
     TEST_CHECK(list.particleLooks().empty() && list.buckets()[3].size() == 1);
+}
+
+// `hold` lines: the other model is drawn at the attach point with its own trails, and one that names itself ends there
+TEST_CASE(render, held_models) {
+    const std::string dir = executableDirectory() + "/test_held_models", assets = dir + "/assets/";
+    const f32 corners[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    TEST_CHECK(createDirectories(assets + "models") && writeTextFile(assets + "models/tri.bin", std::string(reinterpret_cast<const char*>(corners), sizeof(corners))));
+    const char* gltf = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"buffers":[{"uri":"tri.bin","byteLength":36}],
+"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]})";
+    TEST_CHECK(writeTextFile(assets + "models/body.gltf", gltf) && writeTextFile(assets + "models/sword.gltf", gltf));
+    TEST_CHECK(writeTextFile(assets + "models/body.gltf.import", "@format import 1\nattach grip 0 2 0 0 90 0 -\nhold models/sword.gltf grip\nhold models/body.gltf grip\n"
+                                                                 "hold models/sword.gltf grip on Draw off Sheathe stay\nhold models/none.gltf grip\n"));
+    TEST_CHECK(writeTextFile(assets + "models/sword.gltf.import", "@format import 1\nattach base 0 0 0 0 0 0 -\nattach tip 0 1 0 0 0 0 -\ntrail base tip 0.2 #FFFFFF\n"));
+    const std::string project = projectRoot();
+    setProjectRoot(dir);
+    {
+        struct Gpu final : asset::ModelGpu { // numbers for meshes, nothing else
+            render::MeshId next = 1;
+            render::MeshId createMesh(const render::MeshData&) override { return next++; }
+            void replaceMesh(render::MeshId, const render::MeshData&) override {}
+            u32 createMaterial(const render::MaterialData&) override { return 1; }
+            void updateMaterial(u32, const render::MaterialData&) override {}
+            void setMaterialSurface(u32, const std::string&, const std::vector<asset::SurfaceValue>&) override {}
+            u32 createTexture(const asset::CompressedTexture&) override { return 0; }
+            asset::TextureCompressor textureCompressor() const override { return nullptr; }
+            u32 pictureTexture(const std::string&, asset::TextureUsage) override { return 0; }
+            u32 createEnvironment(const std::string&, std::string&) override { return 0; }
+            u32 createProbe(const std::string&, std::string&) override { return 0; }
+            u32 createLut(const std::string&, std::string&) override { return 0; }
+        } gpu;
+        asset::ModelCache models;
+        models.setGpu(&gpu);
+        const asset::Model* body = models.get("models/body.gltf");
+        const asset::Model* sword = models.get("models/sword.gltf");
+        TEST_CHECK(body && sword && body->effects.size() == 4);
+        if (body && sword && body->effects.size() == 4) {
+            const auto count = [](const render::DrawList& list, render::MeshId mesh) { return mesh < list.buckets().size() ? list.buckets()[mesh].size() : size_t{0}; };
+            asset::DeformState state;
+            asset::AnimInstance anim;
+            render::DrawList list;
+            const auto draw = [&](f64 seconds) {
+                list.clear();
+                render::addDeformed(list, *body, {{static_cast<f32>(seconds), 0, 5}, 0xFF0000FFu, quatFromAxisAngle({0, 1, 0}, 1.5707963f), {2, 2, 2}}, {}, nullptr, state, seconds, {}, nullptr,
+                                    -1e30f, &anim);
+            };
+            for (int i = 0; i < 10; ++i) draw(1.0 + i / 60.0);
+            TEST_CHECK(count(list, body->lods[0]) == 2 && count(list, sword->lods[0]) == 1 && !list.particleLooks().empty());
+            const render::InstanceData& held = list.buckets()[sword->lods[0]][0];
+            const Vec3 x = rotate(held.rotation, {1, 0, 0}); // 90 and 90 degrees
+            TEST_CHECK(length(held.position - Vec3{1.15f, 4, 5}) < 1e-4f && held.color == 0xFFFFFFFFu && held.scale.x == 2.0f && length(x - Vec3{-1, 0, 0}) < 1e-3f);
+            anim.fired.push_back({"Draw", ++anim.order});
+            draw(1.2);
+            TEST_CHECK(count(list, sword->lods[0]) == 2);
+            anim.fired.push_back({"Sheathe", ++anim.order});
+            draw(1.3);
+            TEST_CHECK(count(list, sword->lods[0]) == 1);
+            asset::DeformStates states; // a model of the scene
+            states.begin(1.0, {});
+            list.clear();
+            render::addModel(list, *body, body->lods[0], {}, {}, 0.0, states, 7);
+            TEST_CHECK(count(list, body->lods[0]) == 2 && count(list, sword->lods[0]) == 1);
+        }
+    }
+    setProjectRoot(project);
 }
 
 // Decals: a built-in area kind; what it draws needs a renderer, so only the kind and the switch for Renderer::setDecals are checked here
