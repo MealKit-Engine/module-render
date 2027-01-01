@@ -90,7 +90,7 @@ void SceneDraw::draw(asset::ModelCache& models, const FrameParams& frame, f64 se
             for (const InstanceData& instance : g.instances) out.add(box, instance);
         } else if (!model->deforms() && !model->skinned()) {
             for (const InstanceData& instance : g.instances) out.add(models.pickLod(*model, eye, instance.position, instance.scale), instance);
-        } else if (model->deforms()) {
+        } else if (model->movedVertices || (options.deforms && model->deforms())) {
             static const std::string none;
             for (size_t i = 0; i < g.instances.size(); ++i) {
                 const InstanceData& instance = g.instances[i];
