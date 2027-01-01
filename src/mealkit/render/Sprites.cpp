@@ -207,7 +207,7 @@ bool compressedSpriteBytes(const std::string& png, std::string& out, std::string
     mkrender::CompressedTexture t;
     const std::string file = cachedSpriteFile(png);
     if (readTextFile(file, out) && readSpriteFile(out, head, t)) return true; // a file cut off by a crash is made again
-#if MEALKIT_DEBUG_UI
+#if MEALKIT_ASSET_IMPORT
     int w = 0, h = 0, channels = 0;
     stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(png.data()), static_cast<int>(png.size()), &w, &h, &channels, 4);
     if (!pixels) return error = std::string("cannot be decoded (") + stbi_failure_reason() + ")", false;
@@ -330,7 +330,7 @@ const SpriteTextures::Texture& SpriteTextures::publish(const std::string& assetP
     // A changed file gets a new texture; the old one stays in the bindless heap (this may run inside a frame that draws it)
     entry.texture = image.size;
     entry.texture.index = m_renderer.createTexture({image.width, image.height, image.mipCount, image.format, image.mips.data()});
-#if MEALKIT_DEBUG_UI
+#if MEALKIT_ASSET_IMPORT
     if (image.compressNext && jobs::workerCount() > 0 && mkrender::hasTextureCompression() &&
         std::none_of(m_compress.begin(), m_compress.end(), [&](const auto& p) { return p->path == assetPath; })) {
         m_compress.push_back(std::make_unique<Pending>());
