@@ -88,7 +88,7 @@ void SceneDraw::draw(asset::ModelCache& models, const FrameParams& frame, f64 se
         if (!model) {
             const MeshId box = models.boxMesh();
             for (const InstanceData& instance : g.instances) out.add(box, instance);
-        } else if (!model->deforms() && !model->skinned()) {
+        } else if (!model->skinned() && !model->movedVertices && !(options.deforms && model->deforms())) {
             for (const InstanceData& instance : g.instances) out.add(models.pickLod(*model, eye, instance.position, instance.scale), instance);
         } else if (model->movedVertices || (options.deforms && model->deforms())) {
             static const std::string none;

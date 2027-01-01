@@ -293,6 +293,39 @@ TEST_CASE(render, scene_draw) {
     TEST_CHECK(render::SceneDraw::poseRate(0.5f, true) == 0.0f && render::SceneDraw::poseRate(0.01f, true) == 15.0f && render::SceneDraw::poseRate(0.5f, false) == 10.0f);
 }
 
+// Trails at attach points: drawn with the model, also for one without a skeleton, and not without a DeformState
+TEST_CASE(render, weapon_trails) {
+    asset::Model sword;
+    sword.valid = true;
+    sword.lods[0] = 3, sword.lodCount = 1;
+    std::vector<std::string> problems;
+    const asset::ImportOptions options = asset::readImportOptions("attach base 0 0 0 0 0 0 -\nattach tip 0 1 0 0 0 0 -\ntrail base tip 0.2 #FF8000 #0000FF80 add\n", "x.import", problems);
+    sword.attachPoints = options.attach;
+    sword.effects = asset::linkEffects(options.effects, options.attach, {}, problems);
+    TEST_CHECK(problems.empty() && sword.effects.size() == 1);
+    asset::DeformStates states;
+    render::DrawList list;
+    f32 most = 0.0f;
+    for (int i = 0; i < 30; ++i) { // half a turn in half a second
+        list.clear();
+        states.begin(10.0 + i / 60.0, {});
+        render::addModel(list, sword, 3, {{1, 2, 3}, 0xFFFFFFFFu, quatFromAxisAngle({0, 0, 1}, 0.1f * static_cast<f32>(i)), {1, 1, 1}}, {}, 0.0, states, 7);
+        for (const render::ParticleLook& p : list.particleLooks()) { // the arc is round: every piece's edges have the sword's length
+            most = std::max({most, std::abs(p.size - 1.0f), std::abs(p.sizeEnd - 1.0f)});
+            TEST_CHECK((p.flags & render::kLookSheet) && (p.flags & render::kLookAdditive) && length(p.position - Vec3{1, 2, 3}) < 0.6f);
+        }
+    }
+    TEST_CHECK(list.buckets().size() > 3 && list.buckets()[3].size() == 1 && most < 0.01f);
+    TEST_CHECK(list.particleLooks().size() >= 12 && list.particleLooks().size() < 40);
+    if (!list.particleLooks().empty()) {
+        const u32 newest = list.particleLooks().back().colorEnd, oldest = list.particleLooks().front().color;
+        TEST_CHECK(newest == 0xFF0080FFu && oldest == 0x80FF0000u);
+    }
+    list.clear();
+    render::addModel(list, sword, 3, {});
+    TEST_CHECK(list.particleLooks().empty() && list.buckets()[3].size() == 1);
+}
+
 // Decals: a built-in area kind; what it draws needs a renderer, so only the kind and the switch for Renderer::setDecals are checked here
 TEST_CASE(render, scene_decals) {
     const reflect::TypeInfo* type = scene::findType(scene::kTypeDecal, nullptr);
