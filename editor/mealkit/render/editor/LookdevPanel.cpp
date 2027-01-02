@@ -53,6 +53,8 @@ const char* formatName(asset::TextureFormat f) {
     case asset::TextureFormat::Bc7Srgb: return "BC7 sRGB";
     case asset::TextureFormat::Bc7Unorm: return "BC7";
     case asset::TextureFormat::Bc5Unorm: return "BC5";
+    case asset::TextureFormat::Astc4x4Srgb: return "ASTC 4x4 sRGB";
+    case asset::TextureFormat::Astc4x4Unorm: return "ASTC 4x4";
     }
     return "?";
 }
