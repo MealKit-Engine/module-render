@@ -15,6 +15,7 @@
 // fields by name again. Occluder objects are handed over too (addSceneOccluders). Models that stream in or are reloaded show by themselves.
 //   m_draw.load(m_scene, &reflect::moduleObjectTypes());          // when the match (or the scene behind the menu) changes
 //   m_draw.draw(ctx.models, frame, m_viewTime, out);              // every frame, after the camera set frame.viewProj and frame.cameraPos
+// A cutscene that runs (camera::Brain::apply puts it into the frame) moves, hides and animates objects here, and its actors are drawn.
 //   render::addSceneLights(m_draw.undrawn(), lights);             // lights, probes, areas: only those objects are searched
 namespace mealkit::render {
 
@@ -79,7 +80,9 @@ private:
     std::vector<scene::Entity> m_terrains;
     std::vector<ScatterLayer> m_scatters;
     std::vector<std::pair<u32, u32>> m_places; // by entity id: group + 1 (0 = not here), index in it
+    std::vector<std::pair<std::string, u32>> m_names; // of the objects drawn here, sorted: what a cutscene calls them
     std::vector<InstanceData> m_kept;          // draw(): what Moved objects were loaded as
+    std::vector<std::pair<u32, InstanceData>> m_staged; // draw(): what objects a cutscene moves were before it, by entity
     std::vector<std::pair<Animated*, f32>> m_due;
     scene::Scene m_undrawn;
 };

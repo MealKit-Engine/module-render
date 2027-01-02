@@ -89,6 +89,25 @@ void sceneAnim(const asset::Model& model, const std::string& anim, f64 seconds, 
     asset::skinPalette(model.skeleton, pose, palette);
 }
 
+thread_local std::vector<BoneMatrix> gPalette;
+thread_local std::vector<f32> gWeights;
+
+// gPalette and gWeights on a model whose cloth and spring bones have no state to move with
+void addStill(DrawList& out, const asset::Model& model, const InstanceData& instance) {
+    thread_local std::vector<VertexOffset> offsets; // shape keys without a state: no velocity, cloth as modeled
+    offsets.clear();
+    for (size_t i = 0; i < model.morphs.size(); ++i) {
+        if (std::fabs(gWeights[i]) < 1e-4f) continue;
+        offsets.resize(model.movedVertices);
+        for (const asset::MorphDelta& d : model.morphs[i].deltas) {
+            offsets[d.vertex].position += d.position * gWeights[i];
+            offsets[d.vertex].normal += d.normal * gWeights[i];
+        }
+    }
+    out.addSkinned(model.lods[0], instance, gPalette.data(), static_cast<u32>(gPalette.size()), nullptr, offsets.empty() ? nullptr : offsets.data(),
+                   static_cast<u32>(offsets.size()));
+}
+
 void addTrails(DrawList& out, const asset::Model& model, const asset::AttachedState& state, f64 seconds) {
     thread_local std::vector<TrailEdge> edges;
     for (size_t i = 0; i < std::min(model.effects.size(), state.lines.size()); ++i) {
@@ -106,9 +125,6 @@ void addTrails(DrawList& out, const asset::Model& model, const asset::AttachedSt
         addTrail(out, edges.data(), edges.size(), look);
     }
 }
-
-thread_local std::vector<BoneMatrix> gPalette;
-thread_local std::vector<f32> gWeights;
 
 // What a held model is drawn with: the character's own view of the moment
 struct Moment {
@@ -181,18 +197,7 @@ void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const Insta
         return;
     }
     sceneAnim(model, anim, seconds, gPalette, gWeights);
-    thread_local std::vector<VertexOffset> offsets; // shape keys without a state: no velocity, cloth as modeled
-    offsets.clear();
-    for (size_t i = 0; i < model.morphs.size(); ++i) {
-        if (std::fabs(gWeights[i]) < 1e-4f) continue;
-        offsets.resize(model.movedVertices);
-        for (const asset::MorphDelta& d : model.morphs[i].deltas) {
-            offsets[d.vertex].position += d.position * gWeights[i];
-            offsets[d.vertex].normal += d.normal * gWeights[i];
-        }
-    }
-    out.addSkinned(model.lods[0], instance, gPalette.data(), static_cast<u32>(gPalette.size()), nullptr, offsets.empty() ? nullptr : offsets.data(),
-                   static_cast<u32>(offsets.size()));
+    addStill(out, model, instance);
 }
 
 void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const InstanceData& instance, const std::string& anim, f64 seconds,
@@ -212,6 +217,41 @@ void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const Insta
         return;
     }
     addDeformed(out, model, instance, gPalette, &gWeights, deforms.at(key), deforms.seconds(), deforms.wind());
+}
+
+void addStaged(DrawList& out, const asset::ModelCache& models, const asset::Model& model, const asset::StageFrame& stage, const asset::StageObject& object,
+               const InstanceData& instance, asset::DeformStates* deforms, u64 key, Vec3 eye) {
+    if (!model.skinned() && !model.movedVertices) { // a prop: as in a scene
+        const MeshId mesh = models.pickLod(model, eye, instance.position, instance.scale);
+        if (deforms) addModel(out, model, mesh, instance, {}, 0.0, *deforms, key);
+        else addModel(out, model, mesh, instance);
+        return;
+    }
+    gPalette.clear();
+    if (model.skinned()) {
+        thread_local std::vector<asset::JointPose> pose;
+        asset::stagePose(object, model, stage.seconds, pose);
+        asset::skinPalette(model.skeleton, pose, gPalette);
+    }
+    asset::stageFace(*stage.stage, object, model, stage.seconds, gWeights);
+    if (deforms) addDeformed(out, model, instance, gPalette, &gWeights, deforms->at(key), deforms->seconds(), deforms->wind());
+    else addStill(out, model, instance);
+}
+
+void addActors(DrawList& out, asset::ModelCache& models, const asset::StageFrame& stage, asset::DeformStates* deforms, Vec3 eye) {
+    constexpr u64 kActors = 1ull << 48; // keys no entity and no game object uses
+    for (size_t i = 0; i < stage.stage->objects.size(); ++i) {
+        const asset::StageObject& o = stage.stage->objects[i];
+        if (!o.actor() || !o.visible(stage.seconds)) continue;
+        const asset::Model* model = models.view(o.model); // null while it streams in
+        if (!model) continue;
+        asset::StageKey at;
+        o.place(stage.seconds, at);
+        InstanceData instance;
+        instance.position = at.position, instance.rotation = at.rotation, instance.scale = {at.scale, at.scale, at.scale};
+        instance.color = 0xFFFFFFFFu;
+        addStaged(out, models, *model, stage, o, instance, deforms, kActors | i, eye);
+    }
 }
 
 void addTerrain(DrawList& out, asset::ModelCache& models, asset::Terrain& t, Vec3 center, Vec3 size, u32 color, u32 flags, Vec3 eye) {

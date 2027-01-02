@@ -27,6 +27,7 @@ void SceneDraw::load(const scene::Scene& scene, const scene::TypeList* gameTypes
     m_terrains.clear();
     m_scatters.clear();
     m_places.clear();
+    m_names.clear();
     m_undrawn = scene::undrawnObjects(scene, gameTypes);
     std::map<std::tuple<std::string, std::string, bool>, u32> found;
     for (const scene::Entity& e : scene.entities) {
@@ -56,6 +57,7 @@ void SceneDraw::load(const scene::Scene& scene, const scene::TypeList* gameTypes
         m_places[e.id] = {it->second + 1, static_cast<u32>(g.instances.size())};
         g.instances.push_back({e.position, e.color, e.rotation, e.scale, e.flags});
         g.ids.push_back(e.id);
+        if (!e.name.empty()) m_names.emplace_back(e.name, e.id);
         std::string anim = scene::animField(e);
         if (!anim.empty() || !g.anims.empty()) {
             g.anims.resize(g.instances.size());
@@ -64,7 +66,14 @@ void SceneDraw::load(const scene::Scene& scene, const scene::TypeList* gameTypes
     }
     for (Group& g : m_groups)
         if (!g.anims.empty()) g.anims.resize(g.instances.size());
+    std::stable_sort(m_names.begin(), m_names.end(), [](const auto& a, const auto& b) { return a.first < b.first; }); // of two with one name the first in the scene
 }
+
+namespace {
+// How draw() leaves an object out that a cutscene hides or draws itself. No object is made this small
+constexpr Vec3 kLeftOut{0.0f, 0.0f, 0.0f};
+bool leftOut(const InstanceData& i) { return i.scale.x == 0.0f && i.scale.y == 0.0f && i.scale.z == 0.0f; }
+} // namespace
 
 void SceneDraw::draw(asset::ModelCache& models, const FrameParams& frame, f64 seconds, DrawList& out, const Options& options) {
     const auto place = [&](u32 entity) -> InstanceData* {
@@ -79,21 +88,52 @@ void SceneDraw::draw(asset::ModelCache& models, const FrameParams& frame, f64 se
             if (instance) instance->position = moved.position, instance->rotation = moved.rotation;
         }
 
-    addSceneOccluders(m_undrawn, out); // boxes that hide what is behind them
     const Vec3 eye = frame.cameraPos;
+    m_staged.clear();
+    if (const asset::StageFrame* stage = stageOf(frame)) {
+        for (const asset::StageObject& o : stage->stage->objects) {
+            if (o.actor()) continue;
+            const auto named = std::lower_bound(m_names.begin(), m_names.end(), o.name, [](const auto& a, const std::string& name) { return a.first < name; });
+            if (named == m_names.end() || named->first != o.name) continue;
+            const Group& g = m_groups[m_places[named->second].first - 1];
+            if (g.owned && !options.ownedByGame) continue; // the game's own
+            InstanceData& instance = *place(named->second);
+            m_staged.emplace_back(named->second, instance);
+            if (asset::StageKey at; o.place(stage->seconds, at)) {
+                instance.position = at.position, instance.rotation = at.rotation;
+                instance.scale = instance.scale * at.scale;
+            }
+            if (!o.visible(stage->seconds)) {
+                instance.scale = kLeftOut;
+                continue;
+            }
+            if (o.clips.empty() && o.faces.empty()) continue;
+            const asset::Model* model = g.model.empty() ? nullptr : models.view(g.model);
+            if (!model || (!model->skinned() && !model->movedVertices)) continue;
+            if (!g.material.empty()) model = models.withMaterial(g.model, g.material);
+            addStaged(out, models, *model, *stage, o, instance, options.deforms, named->second, eye);
+            instance.scale = kLeftOut;
+        }
+        addActors(out, models, *stage, options.deforms, eye);
+    }
+
+    addSceneOccluders(m_undrawn, out); // boxes that hide what is behind them
     for (Group& g : m_groups) {
         if (g.owned && !options.ownedByGame) continue;
         const asset::Model* model = g.model.empty() ? nullptr : models.view(g.model); // null while it streams in: boxes until then
         if (model && !g.material.empty()) model = models.withMaterial(g.model, g.material);
         if (!model) {
             const MeshId box = models.boxMesh();
-            for (const InstanceData& instance : g.instances) out.add(box, instance);
+            for (const InstanceData& instance : g.instances)
+                if (!leftOut(instance)) out.add(box, instance);
         } else if (!model->skinned() && !model->movedVertices && !(options.deforms && model->deforms())) {
-            for (const InstanceData& instance : g.instances) out.add(models.pickLod(*model, eye, instance.position, instance.scale), instance);
+            for (const InstanceData& instance : g.instances)
+                if (!leftOut(instance)) out.add(models.pickLod(*model, eye, instance.position, instance.scale), instance);
         } else if (model->movedVertices || (options.deforms && model->deforms())) {
             static const std::string none;
             for (size_t i = 0; i < g.instances.size(); ++i) {
                 const InstanceData& instance = g.instances[i];
+                if (leftOut(instance)) continue;
                 const MeshId mesh = models.pickLod(*model, eye, instance.position, instance.scale);
                 const std::string& anim = g.anims.empty() ? none : g.anims[i];
                 if (options.deforms) addModel(out, *model, mesh, instance, anim, seconds, *options.deforms, g.ids[i]);
@@ -107,6 +147,7 @@ void SceneDraw::draw(asset::ModelCache& models, const FrameParams& frame, f64 se
         if (asset::Terrain* terrain = models.terrain(scene::terrainFile(e))) addTerrain(out, models, *terrain, e.position, e.scale, e.color, e.flags, eye);
     for (ScatterLayer& layer : m_scatters) drawScatter(layer, models, eye, out);
 
+    for (size_t i = m_staged.size(); i-- > 0;) *place(m_staged[i].first) = m_staged[i].second;
     if (options.moved) // back, last one first: an object given twice ends as loaded
         for (size_t i = options.moved->size(); i-- > 0;)
             if (InstanceData* instance = place((*options.moved)[i].entity)) *instance = m_kept[i];
@@ -128,7 +169,7 @@ void SceneDraw::drawSkinned(Group& g, const asset::ModelCache& models, const ass
     for (size_t i = 0; i < g.instances.size(); ++i) {
         const InstanceData& instance = g.instances[i];
         Animated& a = g.animated[i];
-        a.drawn = models.pickLod(model, frame.cameraPos, instance.position, instance.scale) != kNoMesh; // too small on screen
+        a.drawn = !leftOut(instance) && models.pickLod(model, frame.cameraPos, instance.position, instance.scale) != kNoMesh; // too small on screen
         if (!a.drawn) continue;
         const f32 scale = std::max({std::fabs(instance.scale.x), std::fabs(instance.scale.y), std::fabs(instance.scale.z)});
         const Vec3 center = instance.position + rotate(instance.rotation, Vec3{middle.x * instance.scale.x, middle.y * instance.scale.y, middle.z * instance.scale.z});
