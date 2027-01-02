@@ -319,8 +319,8 @@ TEST_CASE(render, scatter_mix_lean) {
     for (u32 z = 0; z < 33; ++z)
         for (u32 x = 0; x < 33; ++x) ramp.samples.push_back(static_cast<u16>(x * 65535 / 32));
     const asset::ScatterGround ground{&ramp, {0, 8, 0}, {16, 16, 16}};
-    scene::Entity e;
-    e.kind = scene::kTypeScatter;
+    scene::Scene s;
+    scene::Entity e = s.add(scene::kTypeScatter, "grass");
     e.fields = {{"file", "terrain/mix.scatter"}, {"models", "1 models/gone.glb"}, {"align", "1"}};
     render::DrawList list;
     const auto tipped = [&] {
@@ -333,8 +333,7 @@ TEST_CASE(render, scatter_mix_lean) {
     TEST_CHECK(tipped() == std::make_pair(3u, 2u));
     render::addScatter(list, models, e, {0, 8, 0});
     TEST_CHECK(tipped() == std::make_pair(3u, 0u));
-    scene::Scene s; // SceneDraw without a terrain in the scene: upright
-    s.add(scene::kTypeScatter, "grass").fields = e.fields;
+    s.entities[0].fields = e.fields; // SceneDraw without a terrain in the scene: upright
     render::SceneDraw draw;
     draw.load(s, nullptr);
     const render::FrameParams frame;
