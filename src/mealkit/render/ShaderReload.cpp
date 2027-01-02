@@ -346,6 +346,7 @@ bool cookParticleShader(const std::string& file, std::string& out, std::string& 
 struct ShaderReloader::Impl {
     struct Program {
         std::string file;
+        std::string path;       // in sourceDir (built once: update() runs while the game does)
         std::string entries[2]; // VS, PS
         std::string defines;
         Apply apply;
@@ -369,6 +370,7 @@ struct ShaderReloader::Impl {
     unsigned long long surfaceIncludeTime = 0;
     std::vector<Program> programs;
     std::string sourceDir, outDir, dxc;
+    std::string bindlessPath, surfacePath, particlePath; // the shared includes, in sourceDir
     bool enabled = false;
     unsigned long long includeTime = 0;
     f64 nextCheck = 0.0;
@@ -386,7 +388,10 @@ struct ShaderReloader::Impl {
         dxc = tools.dxc;
         sourceDir = tools.sourceDir;
         outDir = tools.outDir;
-        if (enabled) includeTime = fileWriteTime(source("Bindless.hlsli"));
+        bindlessPath = source("Bindless.hlsli");
+        surfacePath = source("Surface.hlsli");
+        particlePath = source("ParticleLook.hlsl");
+        if (enabled) includeTime = fileWriteTime(bindlessPath);
     }
     std::string source(const std::string& file) const { return sourceDir + "/" + file; }
     // A different file name per variant (lighting model) of the same file
@@ -442,7 +447,8 @@ void ShaderReloader::add(const char* file, Apply apply, const char* vsEntry, con
     p.entries[1] = psEntry;
     p.defines = defines;
     p.apply = std::move(apply);
-    p.time = fileWriteTime(m->source(file));
+    p.path = m->source(file);
+    p.time = fileWriteTime(p.path);
     m->programs.push_back(std::move(p));
 }
 
@@ -462,7 +468,7 @@ bool ShaderReloader::surfaceCounts(const std::string& file, ShaderCounts (&out)[
 
 void ShaderReloader::watchSurface(const std::string& file, SurfaceApply apply, SurfaceFailed failed) {
     if (!m->enabled) return;
-    m->surfaceIncludeTime = fileWriteTime(m->source("Surface.hlsli"));
+    m->surfaceIncludeTime = fileWriteTime(m->surfacePath);
     m->surfaces.push_back({file, std::move(apply), std::move(failed), fileWriteTime(file)});
 }
 
@@ -472,7 +478,7 @@ bool ShaderReloader::compileParticle(const std::string& file, std::string& ps, s
 
 void ShaderReloader::watchParticle(const std::string& file, ParticleApply apply) {
     if (!m->enabled) return;
-    m->particleIncludeTime = fileWriteTime(m->source("ParticleLook.hlsl"));
+    m->particleIncludeTime = fileWriteTime(m->particlePath);
     m->particles.push_back({file, std::move(apply), fileWriteTime(file)});
 }
 
@@ -509,10 +515,10 @@ void ShaderReloader::update() {
     const f64 now = nowSeconds();
     if (now < m->nextCheck) return;
     m->nextCheck = now + kCheckSeconds;
-    const unsigned long long include = fileWriteTime(m->source("Bindless.hlsli"));
+    const unsigned long long include = fileWriteTime(m->bindlessPath);
     const bool all = include != m->includeTime; // all when the common header changes
     m->includeTime = include;
-    const unsigned long long surfaceInclude = fileWriteTime(m->source("Surface.hlsli"));
+    const unsigned long long surfaceInclude = fileWriteTime(m->surfacePath);
     const bool allSurfaces = all || surfaceInclude != m->surfaceIncludeTime;
     m->surfaceIncludeTime = surfaceInclude;
     for (Impl::SurfaceFile& s : m->surfaces) {
@@ -528,7 +534,7 @@ void ShaderReloader::update() {
         if (s.apply(code)) MEALKIT_INFO("Shader reloaded: %s", s.file.c_str());
     }
     if (!m->particles.empty()) {
-        const unsigned long long look = fileWriteTime(m->source("ParticleLook.hlsl"));
+        const unsigned long long look = fileWriteTime(m->particlePath);
         const bool allParticles = all || look != m->particleIncludeTime;
         m->particleIncludeTime = look;
         for (Impl::ParticleFile& p : m->particles) {
@@ -539,8 +545,10 @@ void ShaderReloader::update() {
             if (compileParticle(p.file, ps) && p.apply(ps)) MEALKIT_INFO("Shader reloaded: %s", p.file.c_str());
         }
     }
+    unsigned long long t = 0;
     for (size_t i = 0; i < m->programs.size(); ++i) {
-        const unsigned long long t = fileWriteTime(m->source(m->programs[i].file));
+        // The variants of one file are added one after the other: one look for all of them
+        if (i == 0 || m->programs[i].path != m->programs[i - 1].path) t = fileWriteTime(m->programs[i].path);
         if (t != m->programs[i].time || all) m->enqueue(i);
         m->programs[i].time = t;
     }
