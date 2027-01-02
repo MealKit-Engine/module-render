@@ -2,6 +2,7 @@
 
 #include "mealkit/asset/Deform.h"
 #include "mealkit/asset/ModelCache.h"
+#include "mealkit/asset/Stage.h"
 #include "mealkit/render/DrawList.h"
 #include "mealkit/render/Renderer.h"
 #include "mealkit/scene/Scene.h"
@@ -48,6 +49,14 @@ void addModel(DrawList& out, const asset::Model& model, MeshId mesh, const Insta
 void addDeformed(DrawList& out, const asset::Model& model, const InstanceData& instance, const std::vector<BoneMatrix>& palette,
                  const std::vector<f32>* weights, asset::DeformState& state, f64 seconds, Vec3 wind, const std::vector<BoneMatrix>* prevPalette = nullptr,
                  f32 floor = -1e30f, const asset::AnimInstance* anim = nullptr);
+
+// The cutscene that runs in the view this frame is of (asset/Stage.h), nullptr without one or for one that only moves the camera. camera::Brain::apply puts it there
+inline const asset::StageFrame* stageOf(const FrameParams& frame) { return static_cast<const asset::StageFrame*>(frame.staging); }
+// A model the cutscene animates, at the instance: its clips and face as they are at stage.seconds. deforms: as in SceneDraw::Options, null holds cloth and hair still
+void addStaged(DrawList& out, const asset::ModelCache& models, const asset::Model& model, const asset::StageFrame& stage, const asset::StageObject& object,
+               const InstanceData& instance, asset::DeformStates* deforms, u64 key, Vec3 eye);
+// The models that only the cutscene shows
+void addActors(DrawList& out, asset::ModelCache& models, const asset::StageFrame& stage, asset::DeformStates* deforms, Vec3 eye);
 
 // Terrain chunks with LOD by distance (instance at the box center, culled per chunk by the draw list). Builds stale meshes first (outside a frame)
 void addTerrain(DrawList& out, asset::ModelCache& models, asset::Terrain& terrain, Vec3 center, Vec3 size, u32 color, u32 flags, Vec3 eye);

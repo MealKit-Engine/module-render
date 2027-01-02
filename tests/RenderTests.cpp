@@ -294,6 +294,60 @@ TEST_CASE(render, scene_draw) {
     TEST_CHECK(render::SceneDraw::poseRate(0.5f, true) == 0.0f && render::SceneDraw::poseRate(0.01f, true) == 15.0f && render::SceneDraw::poseRate(0.5f, false) == 10.0f);
 }
 
+// A cutscene that plays: its objects move, are hidden and come back, its actors are drawn only while they are shown
+TEST_CASE(render, scene_cutscene) {
+    const std::string dir = executableDirectory() + "/test_scene_cutscene";
+    const f32 corners[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    TEST_CHECK(createDirectories(dir + "/assets/models") &&
+               writeTextFile(dir + "/assets/models/tri.bin", std::string(reinterpret_cast<const char*>(corners), sizeof(corners))) &&
+               writeTextFile(dir + "/assets/models/actor.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"buffers":[{"uri":"tri.bin","byteLength":36}],
+"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]})"));
+    const std::string project = projectRoot();
+    setProjectRoot(dir);
+    {
+        CountingGpu gpu;
+        asset::ModelCache models;
+        models.setGpu(&gpu);
+        scene::Scene s;
+        s.add(scene::kTypeSolid, "Floor").position = {1, 0, 0};
+        s.add(scene::kTypeSolid, "Gate").position = {2, 0, 0};
+        s.add(scene::kTypeSolid, "Cart").position = {3, 0, 0};
+        render::SceneDraw draw;
+        draw.load(s, nullptr, {});
+        auto stage = std::make_shared<asset::Stage>();
+        asset::StageObject gate, cart, actor;
+        gate.name = "Gate", gate.shown = {{1.0f, false}};
+        cart.name = "Cart", cart.keys.resize(1), cart.keys[0].position = {9, 0, 0};
+        actor.name = "Mina", actor.model = "models/actor.gltf", actor.keys.resize(1), actor.keys[0].position = {5, 0, 0}, actor.shown = {{1.0f, true}};
+        stage->objects = {gate, cart, actor};
+        asset::StageFrame now{stage, 0.0f, 1};
+        render::FrameParams frame;
+        render::DrawList list;
+        asset::DeformStates states;
+        const asset::Model* look = models.get("models/actor.gltf");
+        TEST_CHECK(look);
+        size_t actors = 0;
+        const auto xs = [&] {
+            states.begin(now.seconds, {});
+            draw.draw(models, frame, now.seconds, list, {.deforms = &states});
+            std::vector<f32> out;
+            for (const render::InstanceData& i : list.buckets()[models.boxMesh()]) out.push_back(i.position.x);
+            actors = look && look->lods[0] < list.buckets().size() ? list.buckets()[look->lods[0]].size() : 0;
+            list.clear();
+            std::sort(out.begin(), out.end());
+            return out;
+        };
+        frame.staging = &now;
+        TEST_CHECK(xs() == (std::vector<f32>{1, 2, 9}) && actors == 0);
+        now.seconds = 2.0f;
+        TEST_CHECK(xs() == (std::vector<f32>{1, 9}) && actors == 1);
+        frame.staging = nullptr; // over: everything is where it was
+        TEST_CHECK(xs() == (std::vector<f32>{1, 2, 3}) && actors == 0);
+    }
+    setProjectRoot(project);
+}
+
 TEST_CASE(render, post_neutral) {
     asset::ModelCache models;
     scene::PostFields fields;
