@@ -8,7 +8,7 @@
 #include <vector>
 
 // Model texture cache (docs/ROADMAP.md stage 2 "Textures and materials", docs/DECISIONS.md 2026-10-21 "Texture cache").
-// PNG/JPEG inside glTF is compressed with mipmaps to BC7 (color/metal-roughness/emissive) or BC5 (normals) and saved to a file:
+// PNG/JPEG inside glTF is compressed with mipmaps to BC7 (color/metal-roughness/emissive) or BC5 (normals), or ASTC for phones, and saved to a file:
 //   <project>/build/cache/textures/<content hash>.mktex   (outside git, regenerated if deleted)
 // Compression only happens in dev builds (builds with debug UI: editor/dev exe). Shipping builds only read the compressed cache
 // (Export copies it to cache/textures next to the exe). View-only, so unrelated to the simulation and content hash
@@ -21,7 +21,9 @@ using asset::TextureUsage;
 // Cooked models store the format as asset::TextureFormat: the values must stay rhi::Format's
 static_assert(static_cast<u8>(asset::TextureFormat::Bc7Unorm) == static_cast<u8>(rhi::Format::Bc7Unorm) &&
               static_cast<u8>(asset::TextureFormat::Bc7Srgb) == static_cast<u8>(rhi::Format::Bc7Srgb) &&
-              static_cast<u8>(asset::TextureFormat::Bc5Unorm) == static_cast<u8>(rhi::Format::Bc5Unorm));
+              static_cast<u8>(asset::TextureFormat::Bc5Unorm) == static_cast<u8>(rhi::Format::Bc5Unorm) &&
+              static_cast<u8>(asset::TextureFormat::Astc4x4Unorm) == static_cast<u8>(rhi::Format::Astc4x4Unorm) &&
+              static_cast<u8>(asset::TextureFormat::Astc4x4Srgb) == static_cast<u8>(rhi::Format::Astc4x4Srgb));
 inline rhi::Format textureFormat(asset::TextureFormat f) { return static_cast<rhi::Format>(f); }
 // The compression is mkbake's: its usage values are asset::TextureUsage's (they are in the cache names)
 static_assert(static_cast<u8>(TextureUsage::Color) == static_cast<u8>(mkrender::TextureUsage::Color) &&
@@ -34,6 +36,10 @@ bool loadCompressedTexture(const void* encoded, size_t bytes, TextureUsage usage
 // The .mktex bytes of a compressed texture, and back (surface shader textures are packed this way)
 std::string compressedTextureBytes(const CompressedTexture& t);
 bool readCompressedTextureBytes(const std::string& bytes, CompressedTexture& out);
+
+// For the cook of a phone or tablet (true): textures are compressed to ASTC 4x4, which those chips read, and not to BC (the cache keeps both).
+// For the whole process. false when this build can't make ASTC (only dev builds can)
+bool setMobileTextures(bool mobile);
 
 // Cache folder: written to <project>/build/cache/textures; when reading, also cache/textures next to the exe (shipping)
 std::string textureCacheFolder();
