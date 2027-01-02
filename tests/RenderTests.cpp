@@ -37,6 +37,7 @@
 #include "mealkit/render/Sprites.h"
 #include "mealkit/render/ModelDraw.h" // asset::ModelCache + its drawing
 #include "mealkit/render/Culling.h"
+#include "mealkit/asset/Scatter.h"
 
 #include "TestRegistry.h"
 
@@ -303,6 +304,41 @@ TEST_CASE(render, scene_draw) {
     draw.draw(models, frame, 0.0, list);
     TEST_CHECK(xs() == (std::vector<f32>{1, 2, 3}));
     TEST_CHECK(render::SceneDraw::poseRate(0.5f, true) == 0.0f && render::SceneDraw::poseRate(0.01f, true) == 15.0f && render::SceneDraw::poseRate(0.5f, false) == 10.0f);
+}
+
+// A scatter layer of a mix that leans: every instance is drawn (boxes while the models aren't there), tipped with the slope when told the terrain
+TEST_CASE(render, scatter_mix_lean) {
+    CountingGpu gpu;
+    asset::ModelCache models;
+    models.setGpu(&gpu);
+    asset::Scatter& layer = models.scatter("terrain/mix.scatter").scatter;
+    layer.items = {{{-2, 6, 0}, 0.0f, 1.0f}, {{0, 8, 0}, 0.0f, 1.0f}, {{2, 30, 0}, 0.0f, 1.0f}}; // two on the ramp, one high above it
+    layer.grouped = false;
+    asset::Heightmap ramp; // rising along +x by one meter a meter, 0..16 over x -8..8
+    ramp.size = 33;
+    for (u32 z = 0; z < 33; ++z)
+        for (u32 x = 0; x < 33; ++x) ramp.samples.push_back(static_cast<u16>(x * 65535 / 32));
+    const asset::ScatterGround ground{&ramp, {0, 8, 0}, {16, 16, 16}};
+    scene::Scene s;
+    scene::Entity e = s.add(scene::kTypeScatter, "grass");
+    e.fields = {{"file", "terrain/mix.scatter"}, {"models", "1 models/gone.glb"}, {"align", "1"}};
+    render::DrawList list;
+    const auto tipped = [&] {
+        u32 n = 0, all = 0;
+        for (const render::InstanceData& i : list.buckets()[models.boxMesh()]) ++all, n += std::fabs(i.rotation.z) > 0.3f;
+        list.clear();
+        return std::make_pair(all, n);
+    };
+    render::addScatter(list, models, e, {0, 8, 0}, 0, std::span<const asset::ScatterGround>(&ground, 1));
+    TEST_CHECK(tipped() == std::make_pair(3u, 2u));
+    render::addScatter(list, models, e, {0, 8, 0});
+    TEST_CHECK(tipped() == std::make_pair(3u, 0u));
+    s.entities[0].fields = e.fields; // SceneDraw without a terrain in the scene: upright
+    render::SceneDraw draw;
+    draw.load(s, nullptr);
+    const render::FrameParams frame;
+    draw.draw(models, frame, 0.0, list);
+    TEST_CHECK(tipped() == std::make_pair(3u, 0u));
 }
 
 // A cutscene that plays: its objects move, are hidden and come back, its actors are drawn only while they are shown
