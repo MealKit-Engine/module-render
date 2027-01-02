@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mealkit/asset/Scatter.h"
 #include "mealkit/asset/Deform.h"
 #include "mealkit/asset/ModelCache.h"
 #include "mealkit/asset/Stage.h"
@@ -7,6 +8,7 @@
 #include "mealkit/render/Renderer.h"
 #include "mealkit/scene/Scene.h"
 
+#include <span>
 #include <string>
 #include <vector>
 
@@ -64,8 +66,10 @@ void addTerrain(DrawList& out, asset::ModelCache& models, asset::Terrain& terrai
 void addTerrain(DrawList& out, asset::ModelCache& models, asset::Terrain& terrain, const scene::TerrainFields& look, Vec3 center, Vec3 size,
                 u32 color, u32 flags, Vec3 eye);
 
-// A scatter object's instances (fields ScatterFields): whole cells beyond drawDistance are skipped, the rest go per instance through the draw list
-void addScatter(DrawList& out, asset::ModelCache& models, const scene::Entity& layer, Vec3 eye, u32 flags = 0);
+// A scatter object's instances (fields ScatterFields): whole cells beyond drawDistance are skipped, the rest go per instance through the draw list.
+// grounds: the scene's terrains at their world places, for a layer whose instances lean with them (ScatterFields::align); empty: all upright
+void addScatter(DrawList& out, asset::ModelCache& models, const scene::Entity& layer, Vec3 eye, u32 flags = 0,
+                std::span<const asset::ScatterGround> grounds = {});
 
 // Scene environment post values → FrameParams::post (LUT file indexed via ModelCache::lut)
 PostParams postParams(asset::ModelCache& models, const scene::PostFields& fields);

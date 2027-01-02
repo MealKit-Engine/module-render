@@ -8,6 +8,7 @@
 #include "mealkit/render/SceneLights.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -37,6 +38,7 @@ void SceneDraw::load(const scene::Scene& scene, const scene::TypeList* gameTypes
             layer.entity = e;
             layer.fields = scene::readObject<scene::ScatterFields>(e);
             layer.material = scene::materialField(e);
+            layer.mix = asset::scatterModels(layer.fields.model, layer.fields.modelWeight, layer.fields.models);
             continue;
         }
         if (e.is(scene::kTypeTerrain)) {
@@ -143,9 +145,17 @@ void SceneDraw::draw(asset::ModelCache& models, const FrameParams& frame, f64 se
             drawSkinned(g, models, *model, frame, seconds, out);
         }
     }
+    std::vector<asset::ScatterGround> grounds;
+    u64 groundKey = 1469598103934665603ull; // changes with a terrain's file or place, so leaning instances are made again
     for (const scene::Entity& e : m_terrains)
-        if (asset::Terrain* terrain = models.terrain(scene::terrainFile(e))) addTerrain(out, models, *terrain, e.position, e.scale, e.color, e.flags, eye);
-    for (ScatterLayer& layer : m_scatters) drawScatter(layer, models, eye, out);
+        if (asset::Terrain* terrain = models.terrain(scene::terrainFile(e))) {
+            addTerrain(out, models, *terrain, e.position, e.scale, e.color, e.flags, eye);
+            if (m_scatters.empty()) continue;
+            grounds.push_back({&terrain->map, e.position, e.scale});
+            for (const u64 v : {static_cast<u64>(terrain->fileTime), static_cast<u64>(reinterpret_cast<uintptr_t>(terrain->map.samples.data()))})
+                groundKey = (groundKey ^ v) * 1099511628211ull;
+        }
+    for (ScatterLayer& layer : m_scatters) drawScatter(layer, models, grounds, groundKey, eye, out);
 
     for (size_t i = m_staged.size(); i-- > 0;) *place(m_staged[i].first) = m_staged[i].second;
     if (options.moved) // back, last one first: an object given twice ends as loaded
@@ -202,42 +212,58 @@ void SceneDraw::drawSkinned(Group& g, const asset::ModelCache& models, const ass
     }
 }
 
-void SceneDraw::drawScatter(ScatterLayer& layer, asset::ModelCache& models, Vec3 eye, DrawList& out) {
+void SceneDraw::drawScatter(ScatterLayer& layer, asset::ModelCache& models, std::span<const asset::ScatterGround> grounds, u64 groundKey, Vec3 eye,
+                            DrawList& out) {
     const scene::ScatterFields& f = layer.fields;
     if (f.file.empty()) return;
     asset::Scatter& s = models.scatter(f.file).scatter;
     if (s.items.empty()) return;
     if (!s.grouped) asset::groupScatter(s);
-    const asset::Model* model = f.model.empty() ? nullptr : models.view(f.model); // streamed: the box below shows until it is ready
-    if (model) model = models.withMaterial(f.model, layer.material);
-    if (layer.from != &s || layer.fromCount != s.items.size() || layer.boxes != !model) {
+    std::array<const asset::Model*, asset::kMaxScatterModels> ready{}; // null while it streams in: boxes until then
+    bool changed = layer.from != &s || layer.fromCount != s.items.size() || layer.boxes.size() != layer.mix.size() || (f.align > 0.0f && layer.grounds != groundKey);
+    layer.boxes.resize(layer.mix.size());
+    for (size_t i = 0; i < layer.mix.size(); ++i) {
+        const std::string& path = layer.mix[i].model;
+        if (!path.empty()) ready[i] = models.view(path);
+        if (ready[i]) ready[i] = models.withMaterial(path, layer.material);
+        const u8 box = ready[i] ? 0 : 1;
+        changed |= layer.boxes[i] != box;
+        layer.boxes[i] = box;
+    }
+    if (changed) {
         layer.from = &s;
         layer.fromCount = s.items.size();
-        layer.boxes = !model;
+        layer.grounds = groundKey;
         layer.biggest = 0.0f;
         layer.instances.clear();
         layer.instances.reserve(s.order.size());
+        layer.which.clear();
+        layer.which.reserve(s.order.size());
         for (const u32 at : s.order) {
             const asset::ScatterInstance& item = s.items[at];
+            const u8 which = static_cast<u8>(asset::scatterPick(layer.mix, item.position));
+            layer.which.push_back(which);
+            const Vec3 up = asset::scatterUp(grounds.data(), grounds.size(), item, f.align);
             InstanceData& instance = layer.instances.emplace_back();
-            instance.rotation = quatFromAxisAngle({0.0f, 1.0f, 0.0f}, item.yaw);
-            instance.color = model ? 0xFFFFFFFFu : layer.entity.color;
+            instance.rotation = asset::scatterRotation(up, item.yaw);
+            instance.color = ready[which] ? 0xFFFFFFFFu : layer.entity.color;
             instance.position = item.position;
             instance.scale = {item.scale, item.scale, item.scale};
-            if (!model) { // placeholder: a small box standing on the ground
+            if (!ready[which]) { // placeholder: a small box standing on the ground
                 instance.scale = Vec3{0.3f, 0.6f, 0.3f} * item.scale;
-                instance.position.y += instance.scale.y * 0.5f;
+                instance.position = item.position + up * (instance.scale.y * 0.5f);
             }
             layer.biggest = std::max(layer.biggest, std::fabs(item.scale));
         }
     }
     const f32 radius = asset::kScatterCellSize * 0.75f; // of a cell: a bit over half its diagonal
     const f32 reach = f.drawDistance + radius;
-    // Beyond this distance not even the layer's largest instance is drawn (ModelCache::pickLod)
-    f32 seen = reach;
-    if (model) {
-        const f32 cull = models.kindSettings(model->kind).cullSize;
-        if (cull > 0.0f) seen = std::min(reach, length(model->boundsMax - model->boundsMin) * 0.5f * layer.biggest / cull + radius);
+    // Beyond this distance not even the layer's largest instance of any model is drawn (ModelCache::pickLod)
+    f32 seen = 0.0f;
+    for (size_t i = 0; i < layer.mix.size(); ++i) {
+        const asset::Model* model = ready[i];
+        const f32 cull = model ? models.kindSettings(model->kind).cullSize : 0.0f;
+        seen = std::max(seen, cull > 0.0f ? std::min(reach, length(model->boundsMax - model->boundsMin) * 0.5f * layer.biggest / cull + radius) : reach);
     }
     for (const asset::ScatterCell& cell : s.cells) {
         const Vec3 d = cell.center - eye;
@@ -245,6 +271,7 @@ void SceneDraw::drawScatter(ScatterLayer& layer, asset::ModelCache& models, Vec3
         if (flat + d.y * d.y > reach * reach || flat > seen * seen) continue;
         for (u32 k = cell.first; k < cell.first + cell.count; ++k) {
             const InstanceData& instance = layer.instances[k];
+            const asset::Model* model = ready[layer.which[k]];
             out.add(model ? models.pickLod(*model, eye, instance.position, instance.scale) : models.boxMesh(), instance);
         }
     }

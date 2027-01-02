@@ -287,23 +287,29 @@ void heightFog(FrameParams& frame, const scene::PostFields& f) {
     frame.heightFogMaxOpacity = f.heightFogMaxOpacity;
 }
 
-void addScatter(DrawList& out, asset::ModelCache& models, const scene::Entity& layer, Vec3 eye, u32 flags) {
+void addScatter(DrawList& out, asset::ModelCache& models, const scene::Entity& layer, Vec3 eye, u32 flags, std::span<const asset::ScatterGround> grounds) {
     const scene::ScatterFields f = scene::readObject<scene::ScatterFields>(layer);
     if (f.file.empty()) return;
     asset::Scatter& s = models.scatter(f.file).scatter;
     if (s.items.empty()) return;
     if (!s.grouped) asset::groupScatter(s);
-    const asset::Model* model = f.model.empty() ? nullptr : models.view(f.model); // streamed: the box below shows until it is ready
-    if (model) model = models.withMaterial(f.model, scene::materialField(layer));
-    const MeshId box = model ? 0u : models.boxMesh();
+    const std::vector<asset::ScatterModel> mix = asset::scatterModels(f.model, f.modelWeight, f.models);
+    std::vector<const asset::Model*> ready(mix.size(), nullptr); // streamed: the box below shows until it is ready
+    for (size_t i = 0; i < mix.size(); ++i) {
+        if (!mix[i].model.empty()) ready[i] = models.view(mix[i].model);
+        if (ready[i]) ready[i] = models.withMaterial(mix[i].model, scene::materialField(layer));
+    }
+    const MeshId box = models.boxMesh();
     const f32 reach = f.drawDistance + asset::kScatterCellSize * 0.75f; // cell half diagonal
     for (const asset::ScatterCell& cell : s.cells) {
         const Vec3 d = cell.center - eye;
         if (d.x * d.x + d.y * d.y + d.z * d.z > reach * reach) continue;
         for (u32 k = 0; k < cell.count; ++k) {
             const asset::ScatterInstance& item = s.items[s.order[cell.first + k]];
+            const asset::Model* model = ready[asset::scatterPick(mix, item.position)];
+            const Vec3 up = asset::scatterUp(grounds.data(), grounds.size(), item, f.align);
             InstanceData inst;
-            inst.rotation = quatFromAxisAngle({0.0f, 1.0f, 0.0f}, item.yaw);
+            inst.rotation = asset::scatterRotation(up, item.yaw);
             inst.color = model ? 0xFFFFFFFFu : layer.color;
             inst.flags = flags;
             if (model) {
@@ -312,7 +318,7 @@ void addScatter(DrawList& out, asset::ModelCache& models, const scene::Entity& l
                 out.add(models.pickLod(*model, eye, inst.position, inst.scale), inst);
             } else { // placeholder: a small box standing on the ground
                 inst.scale = Vec3{0.3f, 0.6f, 0.3f} * item.scale;
-                inst.position = item.position + Vec3{0.0f, inst.scale.y * 0.5f, 0.0f};
+                inst.position = item.position + up * (inst.scale.y * 0.5f);
                 out.add(box, inst);
             }
         }
