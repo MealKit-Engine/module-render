@@ -121,8 +121,19 @@ TEST_CASE(render, compressed_sprites) {
     TEST_CHECK(render::pictureSize(made, pw = 0, ph = 0) && pw == 301 && ph == 258 && !render::pictureSize("not a picture", pw, ph));
     std::string again; // from the cache, the same bytes
     TEST_CHECK(render::compressedSpriteBytes(png, again, error) && again == made);
+    const auto cacheFile = [&] { return render::textureCacheFolder() + "/" + mkrender::textureCacheName(png.data(), png.size(), static_cast<mkrender::TextureUsage>(101)); };
+    std::remove(cacheFile().c_str());
+    if (render::setMobileTextures(true)) { // the same picture for a phone
+        TEST_CHECK(render::compressedSpriteBytes(png, again, error) && again != made && again.size() == made.size());
+        TEST_CHECK(mkrender::readTextureFile(again.substr(sizeof(head)), t) && t.format == rhi::Format::Astc4x4Srgb);
+        TEST_CHECK(render::compressedSpritePixels(again, w, h, pixels) && w == 301 && h == 258);
+        off = 0;
+        for (size_t i = 0; i < pixels.size(); ++i) off = std::max(off, std::abs(static_cast<int>(pixels[i]) - static_cast<int>(image.rgba[i])));
+        TEST_CHECK(off <= 10);
+        std::remove(cacheFile().c_str());
+        render::setMobileTextures(false);
+    }
     std::remove(file.c_str());
-    std::remove((render::textureCacheFolder() + "/" + mkrender::textureCacheName(png.data(), png.size(), static_cast<mkrender::TextureUsage>(101))).c_str());
 #endif
 }
 
